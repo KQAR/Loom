@@ -1167,6 +1167,16 @@ and leave unmarked files alone. The app refreshes an outdated stub at launch, so
 update carries its stub along. Serving the guide over MCP rather than from a bundle path is
 what keeps the stub pathless, and the guide always matches the build serving port 9092.
 
+### Raw tab gets in-pane find (done, 0.0.41)
+
+**Find in the Raw tab, and ⇧Enter steps back (#413).** The Raw panes are where a whole
+message reads at once, and the thing looked for is usually one header among thirty — yet
+only Body, Headers and Cookies had the search cluster. Raw now has the same one, reusing
+`FloatingPaneActions`, `InspectorFindMatch.ranges` and `CodeTextView`'s wash and scroll; it
+scans once per `(text, needle)` off the main actor beside the build it already did there.
+⇧Enter now steps to the previous hit on every pane — `onSubmit` cannot see modifiers, so it
+used to step forward.
+
 ## Structured Channel — decided
 
 MCP over loopback HTTP is the transport, effective M1:
