@@ -126,6 +126,13 @@ struct FloatingPaneActions: View {
                 .font(.callout)
                 .frame(width: 140)
                 .focused($fieldFocused)
+                // ⇧Enter steps back. Caught before `onSubmit`, which cannot see
+                // modifiers and would step forward.
+                .onKeyPress(.return, phases: .down) { press in
+                    guard press.modifiers.contains(.shift) else { return .ignored }
+                    step(by: -1)
+                    return .handled
+                }
                 .onSubmit { step(by: 1) }
             if find.isActive {
                 Text(countLabel)

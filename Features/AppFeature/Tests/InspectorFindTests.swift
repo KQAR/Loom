@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import LoomSharedModels
 import Testing
 @testable import AppFeature
 
@@ -68,6 +69,33 @@ import Testing
         #expect(index.matched.count == index.count)
         #expect(!index.matched.contains([1, 1]))
     }
+
+    @Test func rawScanRangesIndexTheTextItReturns() {
+        // Head and body are one haystack: a header name is as findable as a
+        // body value, and every range lands on the string the pane will draw.
+        let text = "POST https://x.test/a\nX-Trace: abc\n\n{\"trace\":1}"
+        let built = RawTab.scanned({ _ in text }, from: Self.flow, reusing: nil, needle: "trace")
+        #expect(built.text == text)
+        #expect(built.ranges.map { String(built.text[$0]) } == ["Trace", "trace"])
+        #expect(RawTab.scanned({ _ in text }, from: Self.flow, reusing: nil, needle: "").ranges.isEmpty)
+    }
+
+    @Test func rawScanReusesTheBuiltTextOnAKeystroke() {
+        // A needle change must not rebuild the raw string — that is a UTF-8
+        // decode of a body up to the capture cap.
+        let built = RawTab.scanned(
+            { _ in Issue.record("rebuilt"); return "" },
+            from: Self.flow, reusing: "abc abc", needle: "abc"
+        )
+        #expect(built.ranges.count == 2)
+    }
+
+    private static let flow = Flow(
+        id: UUID(),
+        request: CapturedRequest(method: "GET", url: "https://x.test", headers: []),
+        startedAt: Date(timeIntervalSince1970: 0),
+        outcome: .pending
+    )
 
     @Test func steppingWraps() {
         var find = InspectorFind()
