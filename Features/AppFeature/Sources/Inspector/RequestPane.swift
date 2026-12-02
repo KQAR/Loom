@@ -14,6 +14,7 @@ struct RequestPane: View {
     @State private var bodyFind = InspectorFind()
     @State private var headersFind = InspectorFind()
     @State private var cookiesFind = InspectorFind()
+    @State private var rawFind = InspectorFind()
     @State private var findReport = InspectorFindReport.empty
     /// Whole-tree expand / collapse for the Body tab's JSON view. Owned here rather
     /// than inside `BodyView` because the control that issues it lives in the pane's
@@ -120,6 +121,7 @@ struct RequestPane: View {
             bodyExpansion = JSONExpansionCommand()
             headersFind = InspectorFind()
             cookiesFind = InspectorFind()
+            rawFind = InspectorFind()
             // Reset if the selected tab no longer applies to the new flow.
             if tab == .diff, original == nil { tab = .flowSummary }
             if tab == .cookies, derived.cookies.isEmpty { tab = .flowSummary }
@@ -139,7 +141,7 @@ struct RequestPane: View {
         case .flowSummary: Scrolled { FlowSummary(flow: flow) }
         case .query: QueryView(items: derived.query)
         case .graphQL: Scrolled { GraphQLView(operation: derived.graphQL) }
-        case .raw: RawTab(flow: flow, pane: "req", makeText: Self.rawText)
+        case .raw: RawTab(flow: flow, pane: "req", makeText: Self.rawText, find: $rawFind)
         case .headers:
             HeadersList(headers: flow.request.headers, trailers: flow.request.trailers, find: headersFind)
         case .cookies: CookiesView(cookies: derived.cookies, find: cookiesFind)

@@ -10,6 +10,7 @@ struct ResponsePane: View {
     @State private var bodyFind = InspectorFind()
     @State private var headersFind = InspectorFind()
     @State private var cookiesFind = InspectorFind()
+    @State private var rawFind = InspectorFind()
     @State private var findReport = InspectorFindReport.empty
     /// Whole-tree expand / collapse for the Body tab's JSON view. Owned here rather
     /// than inside `BodyView` because the control that issues it lives in the pane's
@@ -108,6 +109,7 @@ struct ResponsePane: View {
             bodyExpansion = JSONExpansionCommand()
             headersFind = InspectorFind()
             cookiesFind = InspectorFind()
+            rawFind = InspectorFind()
             if flow.isWebSocket { tab = .messages }
             else if tab == .messages { tab = .raw }
             else if tab == .cookies, derived.cookies.isEmpty { tab = .raw }
@@ -126,7 +128,7 @@ struct ResponsePane: View {
         } else if let response = flow.response {
             switch tab {
             case .messages: EmptyView()
-            case .raw: RawTab(flow: flow, pane: "resp", makeText: Self.rawText)
+            case .raw: RawTab(flow: flow, pane: "resp", makeText: Self.rawText, find: $rawFind)
             case .headers:
                 HeadersList(headers: response.headers, trailers: response.trailers, find: headersFind)
             case .cookies: CookiesView(cookies: derived.cookies, find: cookiesFind)

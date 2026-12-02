@@ -17,8 +17,14 @@ struct RawTab: View {
     /// open on the same flow at once.
     let pane: String
     let makeText: @Sendable (Flow) -> String
+    /// In-pane find, owned by the pane so it resets with the flow like Body's.
+    @Binding var find: InspectorFind
 
     @State private var text = ""
+    /// The text, the content it was built for, and the hits for one needle in
+    /// it — one value, so ranges are never applied to a string they were not
+    /// measured against.
+    @State private var scan: Scan?
 
     /// Everything the raw string is derived from: a streaming update grows the
     /// response body, hydration attaches bodies, completion stamps the outcome.
@@ -31,6 +37,23 @@ struct RawTab: View {
         let completedAt: Date?
     }
 
+    /// What a scan is valid for. A keystroke changes `needle` only, which
+    /// re-scans the text already built rather than rebuilding it.
+    private struct ScanKey: Hashable {
+        let content: Key
+        let needle: String
+    }
+
+    private struct Scan {
+        let key: ScanKey
+        let ranges: [Range<String.Index>]
+    }
+
+    struct Built: Sendable {
+        var text: String
+        var ranges: [Range<String.Index>] = []
+    }
+
     private var key: Key {
         Key(
             pane: pane,
@@ -41,13 +64,55 @@ struct RawTab: View {
         )
     }
 
+    private var scanKey: ScanKey {
+        ScanKey(content: key, needle: find.isActive ? find.trimmed : "")
+    }
+
+    /// The hits for this render, or none while a rescan is in flight.
+    private var current: Scan? {
+        guard let scan, scan.key == scanKey else { return nil }
+        return scan
+    }
+
     var body: some View {
-        RawView(text: text, identity: key)
-            .task(id: key) {
-                let rebuilt = await Self.build(makeText, from: flow)
-                guard !Task.isCancelled else { return }
-                text = rebuilt
-            }
+        RawView(
+            text: text,
+            identity: key,
+            findActive: find.isActive,
+            findRanges: current?.ranges ?? [],
+            findIndex: find.currentIndex
+        )
+        .overlay(alignment: .topTrailing) {
+            // Same cluster, same corner as Body / Headers / Cookies. Hosted here
+            // rather than in the pane because the copy text is this view's
+            // off-main build; rebuilding it in the pane would put the decode
+            // back on the main actor.
+            FloatingPaneActions(
+                copyText: text,
+                copyHelp: "Copy raw",
+                find: $find,
+                report: find.isActive ? InspectorFindReport(matchCount: current?.ranges.count ?? 0) : .empty
+            )
+        }
+        .task(id: scanKey) {
+            let key = scanKey
+            let reusable = scan?.key.content == key.content ? text : nil
+            let built = await Self.build(makeText, from: flow, reusing: reusable, needle: key.needle)
+            guard !Task.isCancelled else { return }
+            text = built.text
+            scan = Scan(key: key, ranges: built.ranges)
+        }
+    }
+
+    /// Builds the raw string (unless `reusing` already holds it for this
+    /// content) and scans it for `needle`. Pure, so the scan's contract —
+    /// ranges index the returned text — is testable without a view.
+    nonisolated static func scanned(
+        _ make: (Flow) -> String, from flow: Flow, reusing: String?, needle: String
+    ) -> Built {
+        let text = reusing ?? make(flow)
+        guard !needle.isEmpty else { return Built(text: text) }
+        return Built(text: text, ranges: InspectorFindMatch.ranges(of: needle, in: text))
     }
 
     /// `@concurrent` rather than `Task.detached`, which is what this used to be.
@@ -60,8 +125,8 @@ struct RawTab: View {
     /// result already paid for. It now also inherits priority and task-locals,
     /// which `Task.detached` drops by definition.
     @concurrent private static func build(
-        _ make: @Sendable (Flow) -> String, from flow: Flow
-    ) async -> String {
-        make(flow)
+        _ make: @Sendable (Flow) -> String, from flow: Flow, reusing: String?, needle: String
+    ) async -> Built {
+        scanned(make, from: flow, reusing: reusing, needle: needle)
     }
 }
