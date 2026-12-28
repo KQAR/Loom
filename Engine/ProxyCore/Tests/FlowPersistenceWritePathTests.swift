@@ -75,6 +75,42 @@ final class FlowPersistenceWritePathTests {
         #expect(count <= 110, "bounded by cap + slack (got \(count))")
     }
 
+    private func tunnel(_ n: Int) -> Flow {
+        Flow(
+            request: CapturedRequest(method: "CONNECT", url: "https://relay.test:443", headers: []),
+            startedAt: Date(timeIntervalSince1970: TimeInterval(n)),
+            outcome: .completed(CapturedResponse(statusCode: 200, headers: []), at: Date(timeIntervalSince1970: TimeInterval(n))),
+            tunnelDiagnostic: Flow.TunnelDiagnostic(host: "relay.test", port: 443, reason: .notInScope)
+        )
+    }
+
+    /// Relayed connections arrive whether or not anyone is debugging; they must not
+    /// push out the exchanges somebody was.
+    @Test func tunnelsHaveTheirOwnCap_andNeverPushOutAnExchange() throws {
+        let store = try #require(FlowPersistence(fileURL: fileURL, maxRows: 100, maxTunnelRows: 10, pruneSlack: 5))
+        for index in 1 ... 20 { store.save(flow(index)) }
+        for index in 21 ... 600 { store.save(tunnel(index)); if index % 7 == 0 { store.flush() } }
+
+        let kept = store.recent(limit: 1_000)
+        let tunnels = kept.filter { $0.recordKind == .tunnel }
+        #expect(kept.count - tunnels.count == 20, "every exchange is still there")
+        #expect((10 ... 15).contains(tunnels.count), "cap plus slack (got \(tunnels.count))")
+        #expect(tunnels.first?.startedAt == Date(timeIntervalSince1970: 600), "the newest survive")
+    }
+
+    @Test func aStoreFromBeforeTheTunnelCap_isTrimmedOnOpen_andSoIsItsCount() throws {
+        do {
+            let store = try #require(FlowPersistence(fileURL: fileURL))
+            for index in 1 ... 20 { store.save(flow(index)) }
+            for index in 21 ... 80 { store.save(tunnel(index)) }
+            store.flush()
+        }
+        let store = try #require(FlowPersistence(fileURL: fileURL, maxTunnelRows: 10, pruneSlack: 0))
+        #expect(store.recent(limit: 1_000).count == 30)
+        #expect(store.approximateStoredRowCount == 30)
+        #expect(store.aggregate().connectionCount == 10)
+    }
+
     /// A reopened store must re-anchor its row count from the file, or the first
     /// prune after a relaunch would be mis-timed.
     @Test func capHolds_acrossReopen() throws {

@@ -25,5 +25,7 @@ import Testing
         #expect(FlowLimits.memoryRing > 0)
         #expect(FlowLimits.windowRows > 0)
         #expect(FlowLimits.persistedRows > 0)
+        #expect(FlowLimits.persistedTunnelRows > 0)
+        #expect(FlowLimits.persistedTunnelRows < FlowLimits.persistedRows, "tunnels share the cap, never own it")
     }
 }

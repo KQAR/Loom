@@ -18,6 +18,11 @@ final class FlowPersistence: @unchecked Sendable {
     private let decoder = JSONDecoder()
     /// Cap rows so the file can't grow forever; pruned oldest-first.
     private let maxRows: Int
+    /// The share of `maxRows` relayed tunnels may take. See
+    /// `FlowLimits.persistedTunnelRows`.
+    private let maxTunnelRows: Int
+    /// Tunnel rows on disk — an upper bound between prunes, like `rowCount`.
+    private var tunnelRowCount = 0
     /// Prune only once the cap is exceeded by this much, then re-count exactly.
     /// Pruning per write meant a full index scan (`ORDER BY startedAt` + delete
     /// attempt) for every captured flow. The trade is explicit: the file may hold
@@ -125,12 +130,14 @@ final class FlowPersistence: @unchecked Sendable {
     init?(
         fileURL: URL,
         maxRows: Int = FlowLimits.persistedRows,
+        maxTunnelRows: Int = FlowLimits.persistedTunnelRows,
         pruneSlack: Int = 500,
         maxBodyBytes: Int = FlowLimits.persistedBodyBytes,
         protectedNewest: Int = FlowLimits.memoryRing,
         degradations: DegradationLog? = nil
     ) {
         self.maxRows = maxRows
+        self.maxTunnelRows = maxTunnelRows
         self.pruneSlack = max(0, pruneSlack)
         self.maxBodyBytes = maxBodyBytes
         self.protectedNewest = max(0, protectedNewest)
@@ -176,7 +183,16 @@ final class FlowPersistence: @unchecked Sendable {
         // `recent` decodes whatever the row's json holds, and hydration only
         // overrides when a body column is present.
         migrateAddBodyColumns()
+        // Partial, and what makes counting and pruning tunnels cheap: `recordKind` sits
+        // after the body columns, so reading it off the table walks every body.
+        exec("""
+        CREATE INDEX IF NOT EXISTS flows_tunnels ON flows(startedAt) WHERE \(Self.isTunnel);
+        """)
         rowCount = countRows()
+        tunnelRowCount = countRows(where: Self.isTunnel)
+        // A store from before the tunnel cap is trimmed here, ahead of the boot
+        // aggregation, so the sidebar counts what is left.
+        pruneIfNeeded()
         storedBodyBytes = sumBodyBytes()
         // An existing store over the budget is brought under it now rather than at
         // the next write, which may be a while.
@@ -579,6 +595,7 @@ final class FlowPersistence: @unchecked Sendable {
             self.notePendingChanged()
             self.exec("DELETE FROM flows;")
             self.rowCount = 0
+            self.tunnelRowCount = 0
         }
     }
 
@@ -630,6 +647,7 @@ final class FlowPersistence: @unchecked Sendable {
             """)
         }
         rowCount += written
+        tunnelRowCount += rows.count { $0.recordKind == Flow.RecordKind.tunnel.rawValue }
         storedBodyBytes += rows.reduce(0) { $0 + $1.bodyBytes }
         pruneIfNeeded()
         evictBodiesIfNeeded()
@@ -770,22 +788,34 @@ final class FlowPersistence: @unchecked Sendable {
     /// Keep at most `maxRows`, dropping the oldest — but only once the count has
     /// drifted `pruneSlack` past the cap. This used to run on *every* write: a full
     /// `ORDER BY startedAt` index scan plus a delete attempt per captured flow.
+    ///
+    /// Tunnels go first, against their own cap: they are the rows nobody asked for, and
+    /// trimming them is often all the room the shared cap needed.
     private func pruneIfNeeded() {
-        guard rowCount > maxRows + pruneSlack else { return }
+        if tunnelRowCount > maxTunnelRows + pruneSlack {
+            deleteOldest(keeping: maxTunnelRows, where: Self.isTunnel)
+        }
+        if rowCount > maxRows + pruneSlack {
+            deleteOldest(keeping: maxRows, where: "1")
+        }
+    }
+
+    /// The `flows_tunnels` index's own condition: SQLite uses a partial index only for
+    /// a query that repeats it.
+    private static let isTunnel = "recordKind = 'tunnel'"
+
+    private func deleteOldest(keeping limit: Int, where condition: String) {
+        let doomedRows = "FROM flows WHERE \(condition) ORDER BY startedAt DESC LIMIT -1 OFFSET \(limit)"
         // Read what is about to go before deleting it. These flows never pass back
         // through `FlowStore.upsert` — the pruner is the one place a retained flow
         // disappears without anyone asking — so the aggregate counts would keep
         // counting them forever, and a host whose every row had been pruned would sit
         // in the sidebar with rows no read can find.
-        let doomed = decodeRows(sql: """
-        SELECT json FROM flows ORDER BY startedAt DESC LIMIT -1 OFFSET \(maxRows);
-        """)
-        exec("""
-        DELETE FROM flows WHERE id IN (
-            SELECT id FROM flows ORDER BY startedAt DESC LIMIT -1 OFFSET \(maxRows)
-        );
-        """)
-        rowCount = countRows() // the estimate was an upper bound; re-anchor it
+        let doomed = onPrune == nil ? [] : decodeRows(sql: "SELECT json \(doomedRows);")
+        exec("DELETE FROM flows WHERE id IN (SELECT id \(doomedRows));")
+        // The estimates were upper bounds; re-anchor them.
+        rowCount = countRows()
+        tunnelRowCount = countRows(where: Self.isTunnel)
         if !doomed.isEmpty { onPrune?(doomed) }
     }
 
@@ -986,9 +1016,9 @@ final class FlowPersistence: @unchecked Sendable {
         sqlite3_column_text(stmt, index).map { String(cString: $0) }
     }
 
-    private func countRows() -> Int {
+    private func countRows(where condition: String = "1") -> Int {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM flows;", -1, &stmt, nil) == SQLITE_OK else { return 0 }
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM flows WHERE \(condition);", -1, &stmt, nil) == SQLITE_OK else { return 0 }
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
         return Int(sqlite3_column_int64(stmt, 0))
