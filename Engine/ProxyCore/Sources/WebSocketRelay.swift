@@ -59,7 +59,7 @@ enum WebSocketRelay {
                     try channel.pipeline.syncOperations.addHandler(Self.makeSSLHandler(host: host))
                 }
             }
-            .connect(host: host, port: port)
+            .connect(host: host, port: port, for: clientChannel)
             .whenComplete { result in
                 switch result {
                 case let .success(upstream):
