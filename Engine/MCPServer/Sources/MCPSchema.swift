@@ -139,6 +139,13 @@ struct JSONSchema: Sendable, Equatable {
         return schema
     }
 
+    /// This node, described differently.
+    func described(_ description: String) -> Self {
+        var schema = self
+        schema.description = description
+        return schema
+    }
+
     // MARK: - JSON
 
     /// The dictionary `tools/list` serializes. Emits a key only when the schema

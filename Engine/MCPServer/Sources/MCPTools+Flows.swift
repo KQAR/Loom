@@ -169,7 +169,9 @@ extension MCPToolExecutor {
     /// and the engine broadcasts the clear so the human's window empties too rather
     /// than showing flows that no longer exist.
     func handleClearFlows(_ arguments: MCPArguments) async throws -> String {
-        let before = await engine.status().capturedCount
+        // Everything on disk goes too, so the ring's count (capped) understated it.
+        let status = await engine.status()
+        let before = max(status.retainedCount ?? 0, status.capturedCount)
         await engine.clearFlows()
         return prettyJSON(["cleared": before])
     }
