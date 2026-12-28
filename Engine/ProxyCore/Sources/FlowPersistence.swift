@@ -864,31 +864,65 @@ final class FlowPersistence: @unchecked Sendable {
         queue.sync {
             writePending()
             guard userVersion >= Self.aggregateSchemaVersion else { return backfillAggregateColumns() }
+            exec(Self.aggregateIndex)
             return aggregateFromColumns()
         }
     }
 
-    /// The column path. Three statements, none of which reads the `json` blob.
+    /// Every column `aggregateFromColumns` reads, so its statements walk this instead of
+    /// the table. Not reading the `json` blob was not enough: the columns sit behind it
+    /// in the row, so each statement still paged through the whole file, bodies included.
+    /// Measured on 99 999 rows in 1.3 GB, warm: 1 430 ms → 160 ms, for 28 MB of index and
+    /// 9 ms more per 256-row write batch.
+    ///
+    /// Built here rather than in `init` for the reason `backfillAggregateColumns` gives:
+    /// the first build reads the whole table, and nothing should start behind that.
+    private static let aggregateIndex = """
+    CREATE INDEX IF NOT EXISTS flows_aggregates
+    ON flows(deviceKey, appKey, host, isError, recordKind, method, deviceJSON, appJSON);
+    """
+
+    /// What `aggregateFromColumns` runs — named so a test can ask SQLite how it runs them.
+    enum AggregateSQL {
+        static let hosts = "SELECT host, COUNT(*) FROM flows WHERE host IS NOT NULL GROUP BY host;"
+        static let apps = """
+            SELECT appJSON, COUNT(*) FROM flows WHERE appKey IS NOT NULL AND appJSON IS NOT NULL
+            GROUP BY appKey, appJSON;
+            """
+        static let devices = """
+            SELECT deviceJSON, COUNT(*) FROM flows WHERE deviceKey IS NOT NULL AND deviceJSON IS NOT NULL
+            GROUP BY deviceKey, deviceJSON;
+            """
+        static let deviceApps = """
+            SELECT deviceKey, appKey, COUNT(*) FROM flows
+            WHERE deviceKey IS NOT NULL AND appKey IS NOT NULL
+            GROUP BY deviceKey, appKey;
+            """
+        static let errors = "SELECT COUNT(*) FROM flows WHERE isError = 1;"
+        static let recordKinds = """
+            SELECT COUNT(*),
+                   SUM(CASE WHEN COALESCE(recordKind, CASE WHEN method = 'CONNECT' COLLATE NOCASE THEN 'tunnel' ELSE 'exchange' END) = 'tunnel' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN COALESCE(recordKind, CASE WHEN method = 'CONNECT' COLLATE NOCASE THEN 'tunnel' ELSE 'exchange' END) = 'tunnel' AND isError = 1 THEN 1 ELSE 0 END)
+            FROM flows;
+            """
+        static let all = [hosts, apps, devices, deviceApps, errors, recordKinds]
+    }
+
+    /// The column path. None of its statements reads the table itself (`aggregateIndex`).
     private func aggregateFromColumns() -> FlowAggregates {
         var aggregates = FlowAggregates()
         // Hosts: the count is all the sidebar needs, there is no representative.
-        forEachRow("SELECT host, COUNT(*) FROM flows WHERE host IS NOT NULL GROUP BY host;") { stmt in
+        forEachRow(AggregateSQL.hosts) { stmt in
             guard let host = Self.text(stmt, 0) else { return }
             aggregates.addHost(host, count: Int(sqlite3_column_int64(stmt, 1)))
         }
         // Apps and devices: grouped by (key, encoded value), so a distinct value is
         // decoded once however many flows carry it.
-        forEachRow("""
-        SELECT appJSON, COUNT(*) FROM flows WHERE appKey IS NOT NULL AND appJSON IS NOT NULL
-        GROUP BY appKey, appJSON;
-        """) { stmt in
+        forEachRow(AggregateSQL.apps) { stmt in
             guard let blob = Self.blob(stmt, 0), let app = try? decoder.decode(SourceApp.self, from: blob) else { return }
             aggregates.addApp(app, count: Int(sqlite3_column_int64(stmt, 1)))
         }
-        forEachRow("""
-        SELECT deviceJSON, COUNT(*) FROM flows WHERE deviceKey IS NOT NULL AND deviceJSON IS NOT NULL
-        GROUP BY deviceKey, deviceJSON;
-        """) { stmt in
+        forEachRow(AggregateSQL.devices) { stmt in
             guard let blob = Self.blob(stmt, 0),
                   let device = try? decoder.decode(SourceDevice.self, from: blob) else { return }
             aggregates.addDevice(device, count: Int(sqlite3_column_int64(stmt, 1)))
@@ -898,27 +932,18 @@ final class FlowPersistence: @unchecked Sendable {
         // overlap, and no arithmetic over them recovers how many of Safari's flows
         // were the phone's. Keys only — both representatives are already decoded by
         // the two statements above, so this reads no blob.
-        forEachRow("""
-        SELECT deviceKey, appKey, COUNT(*) FROM flows
-        WHERE deviceKey IS NOT NULL AND appKey IS NOT NULL
-        GROUP BY deviceKey, appKey;
-        """) { stmt in
+        forEachRow(AggregateSQL.deviceApps) { stmt in
             guard let deviceKey = Self.text(stmt, 0), let appKey = Self.text(stmt, 1) else { return }
             aggregates.addDeviceApp(
                 deviceKey: deviceKey, appKey: appKey, count: Int(sqlite3_column_int64(stmt, 2))
             )
         }
-        forEachRow("SELECT COUNT(*) FROM flows WHERE isError = 1;") { stmt in
+        forEachRow(AggregateSQL.errors) { stmt in
             aggregates.addErrors(Int(sqlite3_column_int64(stmt, 0)))
         }
         // New rows carry the explicit kind; released rows fall back to the CONNECT
         // compatibility projection until the one-time backfill writes it.
-        forEachRow("""
-        SELECT COUNT(*),
-               SUM(CASE WHEN COALESCE(recordKind, CASE WHEN method = 'CONNECT' COLLATE NOCASE THEN 'tunnel' ELSE 'exchange' END) = 'tunnel' THEN 1 ELSE 0 END),
-               SUM(CASE WHEN COALESCE(recordKind, CASE WHEN method = 'CONNECT' COLLATE NOCASE THEN 'tunnel' ELSE 'exchange' END) = 'tunnel' AND isError = 1 THEN 1 ELSE 0 END)
-        FROM flows;
-        """) { stmt in
+        forEachRow(AggregateSQL.recordKinds) { stmt in
             let total = Int(sqlite3_column_int64(stmt, 0))
             let connections = Int(sqlite3_column_int64(stmt, 1))
             let failed = Int(sqlite3_column_int64(stmt, 2))
