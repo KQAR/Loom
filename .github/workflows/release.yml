@@ -32,19 +32,10 @@ jobs:
 
       - uses: jdx/mise-action@v4
 
-      # Reuse resolved SPM checkouts/artifacts (Sparkle binary, NIO, …) and the
-      # compiled dependency frameworks (BoringSSL/NIO/certs are the slow ones)
-      # across runs. Keyed on the resolved graph, so it only misses when a
-      # dependency version actually changes.
-      - name: Cache SPM & DerivedData
-        uses: actions/cache@v6
-        with:
-          path: |
-            Tuist/.build
-            ${{ runner.temp }}/DerivedData
-          key: ${{ runner.os }}-loom-build-v2-${{ hashFiles('Tuist/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-loom-build-v2-
+      # No cache: GitHub scopes an entry to the ref that saved it, so one saved on a tag
+      # is never seen by the next tag. Every release compiled from scratch and paid to
+      # save an entry nobody could restore. It also held DerivedData, which no build may
+      # take from another (AGENTS.md, "CI caches dependency sources, never build products").
 
       - name: Install dependencies
         run: tuist install
