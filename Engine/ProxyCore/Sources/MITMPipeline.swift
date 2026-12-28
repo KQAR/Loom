@@ -271,14 +271,12 @@ enum MITMPipeline {
         channel.eventLoop.makeCompletedFuture {
             let sync = channel.pipeline.syncOperations
             try sync.addHandler(HTTPResponseEncoder(), name: encoderName)
-            try sync.addHandler(
-                // `maximumBufferSize` is spelled out only to pick an overload: from
-                // swift-nio 2.106 the one-argument form is ambiguous here under Swift 6.4.
-                ByteToMessageHandler(
-                    HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil
-                ),
-                name: decoderName
+            // Its own statement, with `maximumBufferSize` spelled out: from swift-nio 2.106
+            // the inline or one-argument form is ambiguous under Swift 6.3 and 6.4.
+            let decoder = ByteToMessageHandler(
+                HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil
             )
+            try sync.addHandler(decoder, name: decoderName)
             try sync.addHandler(
                 TLSInterceptHandler(
                     host: host, port: port, store: store, forwarder: forwarder,
