@@ -272,7 +272,11 @@ enum MITMPipeline {
             let sync = channel.pipeline.syncOperations
             try sync.addHandler(HTTPResponseEncoder(), name: encoderName)
             try sync.addHandler(
-                ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes)),
+                // `maximumBufferSize` is spelled out only to pick an overload: from
+                // swift-nio 2.106 the one-argument form is ambiguous here under Swift 6.4.
+                ByteToMessageHandler(
+                    HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil
+                ),
                 name: decoderName
             )
             try sync.addHandler(
