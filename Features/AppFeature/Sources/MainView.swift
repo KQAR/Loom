@@ -710,11 +710,12 @@ public struct MainView: View {
                     VStack(spacing: 0) {
                         inspectorDivider(maxHeight: maxInspector)
                         InspectorPanel(
-                            // The hydrated detail (with bodies) once it lands; the
-                            // metadata-only list row until then, so the panel appears
-                            // immediately and its body fills in.
+                            // The full flow once it lands; the list row until then, so
+                            // the panel appears immediately and its headers and body
+                            // fill in.
                             flow: store.capture.selectedFlowDetail ?? flow,
                             original: store.capture.selectedOriginalDetail,
+                            isLoaded: store.capture.selectedFlowDetail != nil,
                             onClose: { store.send(.capture(.flowSelected(nil))) }
                         )
                         .frame(height: min(
