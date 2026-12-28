@@ -979,7 +979,8 @@ extension MCPToolExecutor {
             BEFORE `limit`, so older traffic for a host is exported too. `flowsRetained` is the \
             store-wide denominator; `historyScanTruncated: true` (present only when it happened) \
             means the history walk stopped at its row budget and the file may be missing older \
-            matches — narrow with `since_seconds` and export again.
+            matches — narrow with `since_seconds` and export again. Exports are never deleted \
+            for you; `exportsDirectoryBytes` is what the folder holds now.
 
             Set `redact: true` when the file is going anywhere — a ticket, a chat, a CI artifact. \
             It replaces credential-bearing header values and query parameters with `<redacted>` \

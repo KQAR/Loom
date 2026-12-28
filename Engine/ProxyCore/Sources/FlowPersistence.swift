@@ -577,8 +577,21 @@ final class FlowPersistence: @unchecked Sendable {
         queue.async {
             self.pending.removeAll() // no point writing rows we're about to delete
             self.notePendingChanged()
-            self.exec("DELETE FROM flows;")
+            guard self.exec("DELETE FROM flows;") else {
+                self.reportWriteFailure(
+                    "Clearing the flow history failed; the flows are still on disk (\(self.errorMessage))."
+                )
+                return
+            }
             self.rowCount = 0
+            // Left standing, this counted the cleared bodies against the budget, and
+            // the next flows captured lost theirs to an overrun that did not exist.
+            self.storedBodyBytes = 0
+            // `DELETE` only moves pages to SQLite's free list: the file kept its size,
+            // and the cleared bodies stayed readable in it. The table is empty, so
+            // `VACUUM` has nothing to copy; the checkpoint is what truncates the file.
+            self.exec("VACUUM;")
+            self.exec("PRAGMA wal_checkpoint(TRUNCATE);")
         }
     }
 
@@ -615,25 +628,43 @@ final class FlowPersistence: @unchecked Sendable {
         pending.removeAll(keepingCapacity: true)
         notePendingChanged()
 
-        exec("BEGIN IMMEDIATE;")
-        var written = 0
-        for row in rows where writeRow(row) { written += 1 }
-        exec("COMMIT;")
-
-        if written < rows.count {
-            // Logged once per batch rather than per row: a failing database would
+        var landed: [Row] = []
+        var failure: String?
+        if exec("BEGIN IMMEDIATE;") {
+            for row in rows {
+                if writeRow(row) { landed.append(row) } else { failure = failure ?? errorMessage }
+            }
+            // A `COMMIT` that fails (a full disk) keeps none of the rows that stepped.
+            if !exec("COMMIT;") {
+                failure = failure ?? errorMessage
+                landed = []
+                exec("ROLLBACK;")
+            }
+        } else {
+            failure = errorMessage
+        }
+        if let failure {
+            // Reported once per batch rather than per row: a failing database would
             // otherwise flood the log at capture rate.
-            Log.store.error("""
-            \(rows.count - written) of \(rows.count) flows failed to persist \
-            (\(String(cString: sqlite3_errmsg(self.db)), privacy: .public)); they remain in \
-            memory only and will be lost on quit.
+            reportWriteFailure("""
+            \(rows.count - landed.count) of \(rows.count) captured flows could not be written, so \
+            they are in memory only and gone at quit (\(failure)).
             """)
         }
-        rowCount += written
-        storedBodyBytes += rows.reduce(0) { $0 + $1.bodyBytes }
+        rowCount += landed.count
+        storedBodyBytes += landed.reduce(0) { $0 + $1.bodyBytes }
         pruneIfNeeded()
         evictBodiesIfNeeded()
     }
+
+    /// Both halves of a fail-open: the log line for a human, the degradation for the
+    /// agent. Never cleared by a later success — the lost rows stay lost.
+    private func reportWriteFailure(_ reason: String) {
+        Log.store.error("\(reason, privacy: .public)")
+        degradations?.record(.flowHistoryIncomplete, reason)
+    }
+
+    private var errorMessage: String { String(cString: sqlite3_errmsg(db)) }
 
     /// Bind and step one row on the shared statement. Returns whether it landed.
     private func writeRow(_ row: Row) -> Bool {
@@ -713,6 +744,10 @@ final class FlowPersistence: @unchecked Sendable {
     /// evicted", never "this had no body".
     private func evictBodiesIfNeeded() {
         let bodySlack = max(maxBodyBytes / 32, 1)
+        guard storedBodyBytes > maxBodyBytes + bodySlack else { return }
+        // The counter is an upper bound — pruned and replaced rows still count — so it
+        // decides when to look, never how much to delete.
+        storedBodyBytes = sumBodyBytes()
         guard storedBodyBytes > maxBodyBytes + bodySlack else { return }
         var excess = storedBodyBytes - max(0, maxBodyBytes - bodySlack)
 
@@ -994,8 +1029,9 @@ final class FlowPersistence: @unchecked Sendable {
         return Int(sqlite3_column_int64(stmt, 0))
     }
 
-    private func exec(_ sql: String) {
-        sqlite3_exec(db, sql, nil, nil, nil)
+    @discardableResult
+    private func exec(_ sql: String) -> Bool {
+        sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
     }
 }
 

@@ -43,12 +43,14 @@ extension MCPToolExecutor {
         }
         let url = exportsDir.appendingPathComponent(filename)
         do {
-            try FileManager.default.createDirectory(at: exportsDir, withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            try Self.writeExport(data, to: url)
         } catch {
             throw MCPToolFailure("could not write HAR to \(url.path): \(error.localizedDescription)")
         }
         var payload: [String: Any] = ["path": url.path, "entries": flows.count]
+        // Loom never deletes an export — it is the caller's file — so say what they add
+        // up to. Nothing else would: the directory is not on any surface.
+        payload["exportsDirectoryBytes"] = Self.directoryBytes(exportsDir)
         // Same two bounds `get_stats` reports, so an export short of what the agent
         // expected says whether it was "not retained" or "not searched".
         if let retained = result.storedFlowCount { payload["flowsRetained"] = retained }
@@ -81,6 +83,23 @@ extension MCPToolExecutor {
             }
         }
         return prettyJSON(payload)
+    }
+
+    /// Owner-only, like everything else Loom keeps: a HAR holds whole bodies and live
+    /// credentials.
+    static func writeExport(_ data: Data, to url: URL) throws {
+        try LoomPaths.createSecureDirectory(at: url.deletingLastPathComponent())
+        try data.write(to: url, options: .atomic)
+        LoomPaths.restrictToOwner(url)
+    }
+
+    static func directoryBytes(_ directory: URL) -> Int {
+        let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey]
+        )
+        return (files ?? []).reduce(0) {
+            $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
     }
 
     /// Parse the redaction arguments of `export_har`, or nil when the caller didn't
