@@ -440,7 +440,7 @@ final class ProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @unche
         // ends of the glued tunnel share one loop — `GlueHandler` relays by writing
         // to the partner's context, which NIO requires happen on that loop.
         ClientBootstrap(group: clientChannel.eventLoop)
-            .connect(host: host, port: port)
+            .connect(host: host, port: port, for: clientChannel, refusingOn: .http)
             .whenComplete { result in
                 switch result {
                 case let .success(upstream):
