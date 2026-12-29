@@ -39,6 +39,7 @@ final class RuleApplyingForwarder: UpstreamForwarding {
     private func execute(
         plan: RuleEngine.RequestPlan,
         requestBody: RequestBody,
+        origin: RequestOrigin?,
         clientProtocol: ClientWireProtocol = .http1,
         clientURLString: String? = nil
     ) async throws -> ForwardResult {
@@ -65,7 +66,7 @@ final class RuleApplyingForwarder: UpstreamForwarding {
                 // exchange takes with rules off. When a rule really did rewrite the
                 // URL, `plan.url` no longer matches this string and the resolver
                 // drops it on its own.
-                origin: nil, clientProtocol: clientProtocol, clientURLString: clientURLString
+                origin: origin, clientProtocol: clientProtocol, clientURLString: clientURLString
             ).collect(cap: .rule)
         case let .block(ruleName):
             result = ForwardResult(
@@ -187,7 +188,7 @@ final class RuleApplyingForwarder: UpstreamForwarding {
                     // the connection never completes).
                     if !plan.appliedRules.isEmpty { continuation.yield(.metadata(appliedRules: plan.appliedRules)) }
                     let result = try await self.execute(
-                        plan: plan, requestBody: requestBody,
+                        plan: plan, requestBody: requestBody, origin: origin,
                         clientProtocol: clientProtocol, clientURLString: clientURLString
                     )
                     continuation.yield(.head(statusCode: result.statusCode, httpVersion: result.httpVersion, headers: result.headers))
