@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SQLite3
 @testable import LoomProxyCore
 import LoomSharedModels
 
@@ -53,6 +54,74 @@ final class FlowPersistenceWritePathTests {
         #expect(recent.count == 300)
         #expect(recent.first?.request.url == "https://api.test/300", "newest first")
         #expect(recent.last?.request.url == "https://api.test/1")
+    }
+
+    private func bodied(_ n: Int, bytes: Int) -> Flow {
+        var flow = flow(n)
+        flow.outcome = .completed(
+            CapturedResponse(statusCode: 200, headers: [], body: Data(repeating: 0x61, count: bytes)),
+            at: Date(timeIntervalSince1970: TimeInterval(n) + 0.1)
+        )
+        return flow
+    }
+
+    /// `DELETE` alone leaves the file its size, with the cleared bodies still in it.
+    @Test func clearing_givesTheDiskBack() throws {
+        let store = try #require(FlowPersistence(fileURL: fileURL))
+        for index in 1 ... 40 { store.save(bodied(index, bytes: 100_000)) }
+        store.flush()
+        store.deleteAll()
+        store.flush()
+        let sizes = try ["", "-wal"].map { suffix in
+            try FileManager.default.attributesOfItem(atPath: fileURL.path + suffix)[.size] as? Int ?? 0
+        }
+        #expect(sizes.reduce(0, +) < 200_000, "4 MB were cleared, \(sizes) remain")
+        store.save(flow(99))
+        #expect(store.recent(limit: 10).count == 1, "the store still works after the rewrite")
+    }
+
+    /// The byte counter used to survive a clear, so the flows captured next lost their
+    /// bodies to a budget that was almost empty.
+    @Test func bodiesCapturedAfterAClear_areNotEvicted() throws {
+        let store = try #require(FlowPersistence(fileURL: fileURL, maxBodyBytes: 100_000, protectedNewest: 2))
+        for index in 1 ... 98 { store.save(bodied(index, bytes: 1_000)) }
+        store.deleteAll()
+        let kept = (101 ... 112).map { bodied($0, bytes: 1_000) }
+        kept.forEach(store.save)
+        #expect(kept.allSatisfy { store.bodies(id: $0.id)?.response != nil })
+    }
+
+    /// Same counter, other way in: pruned rows took their bodies with them.
+    @Test func bodiesOfRowsUnderBudget_surviveARunOfPruning() throws {
+        let store = try #require(FlowPersistence(
+            fileURL: fileURL, maxRows: 20, pruneSlack: 0, maxBodyBytes: 100_000, protectedNewest: 2
+        ))
+        for index in 1 ... 400 {
+            store.save(bodied(index, bytes: 1_000))
+            if index % 5 == 0 {
+                store.flush()
+                let lost = store.recent(limit: 100).filter { store.bodies(id: $0.id)?.response == nil }
+                #expect(lost.isEmpty, "\(lost.count) bodies evicted at \(index), with ~20 KB of 100 KB in use")
+            }
+        }
+    }
+
+    /// A write that cannot land reaches the agent, not only the log.
+    @Test func aBatchThatCannotBeWritten_isReported() throws {
+        let log = DegradationLog()
+        let store = try #require(FlowPersistence(fileURL: fileURL, degradations: log))
+        var other: OpaquePointer?
+        #expect(sqlite3_open(fileURL.path, &other) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        #expect(sqlite3_exec(other, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK)
+        store.save(flow(1))
+        store.flush()
+        #expect(log.current.map(\.kind) == [.flowHistoryIncomplete])
+        #expect(store.approximateStoredRowCount == 0, "a row that did not land is not counted")
+
+        #expect(sqlite3_exec(other, "COMMIT;", nil, nil, nil) == SQLITE_OK)
+        store.save(flow(2))
+        #expect(store.recent(limit: 10).count == 1)
     }
 
     /// The prune now runs on a counter rather than on every write; the cap must

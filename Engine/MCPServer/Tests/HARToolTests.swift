@@ -125,6 +125,26 @@ import LoomSharedModels
         #expect(MCPToolExecutor.writeTools.contains("import_har"))
     }
 
+    // MARK: - export_har's file
+
+    @Test func anExportAndItsDirectoryAreOwnerOnly_andTheTotalCountsEveryFile() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("loom-exports-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // An install from before this rule has the directory already, world-readable.
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("a.har")
+        try MCPToolExecutor.writeExport(Data(count: 10), to: file)
+        try MCPToolExecutor.writeExport(Data(count: 5), to: directory.appendingPathComponent("b.har"))
+
+        func mode(_ url: URL) throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        }
+        #expect(try mode(directory) == 0o700)
+        #expect(try mode(file) == 0o600)
+        #expect(MCPToolExecutor.directoryBytes(directory) == 15)
+    }
+
     // MARK: - export_har redaction arguments
 
     @Test func redactionIsOptIn() throws {
