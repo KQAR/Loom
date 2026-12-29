@@ -120,7 +120,8 @@ final class TrailerTests {
                 "trailers belong after the terminating chunk; got:\n\(raw.text)")
 
         let flow = try #require(await awaitFlow(from: engine) {
-            $0.request.url.hasSuffix("/rpc") && $0.response != nil
+            // `response` is set at the head; the trailers land with the completed record.
+            $0.request.url.hasSuffix("/rpc") && $0.completedAt != nil
         })
         #expect(flow.response?.trailers == [
             HeaderPair(name: "grpc-status", value: "13"),

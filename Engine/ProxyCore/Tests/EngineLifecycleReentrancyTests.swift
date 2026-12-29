@@ -69,42 +69,15 @@ struct EngineLifecycleReentrancyTests {
     /// exists rather than for any reason at all. It also makes the next failure
     /// diagnosable — the old boolean could not tell "no LAN address" from "the CA would
     /// not generate", which have identical symptoms here.
+    ///
+    /// The calls are queued by `onboardConcurrently` rather than a task group, because
+    /// a second start after the first has finished is allowed to win.
     @Test(.enabled(if: LANAddress.primaryIPv4() != nil, "needs a LAN IPv4 address"))
     func concurrentPhoneOnboarding_onlyOneWins() async throws {
-        enum Outcome: Equatable {
-            case won
-            /// Refused by the reentrancy guard — the expected fate of the losers.
-            case alreadyStarting
-            /// The machine lost its LAN IPv4 between the trait and the call.
-            case noLANAddress
-            case other(String)
-        }
-
         let engine = makeEngine()
         _ = try await engine.start(port: 0)
 
-        let outcomes = await withTaskGroup(of: Outcome.self, returning: [Outcome].self) { group in
-            for _ in 0..<3 {
-                group.addTask {
-                    do {
-                        _ = try await engine.startPhoneOnboarding(provisioningPort: 0)
-                        return .won
-                    } catch let error as ProxyControlError {
-                        guard case let .phoneOnboardingUnavailable(reason) = error else {
-                            return .other(String(describing: error))
-                        }
-                        if reason.contains("already starting") { return .alreadyStarting }
-                        if reason.contains("no LAN IPv4") { return .noLANAddress }
-                        return .other(reason)
-                    } catch {
-                        return .other(String(describing: error))
-                    }
-                }
-            }
-            var results: [Outcome] = []
-            for await outcome in group { results.append(outcome) }
-            return results
-        }
+        let outcomes = await onboardConcurrently(3, on: engine)
 
         // Environment stood down mid-test: nothing to assert about the guard, and
         // failing here would be reporting the runner's network as a Loom defect.
@@ -121,6 +94,38 @@ struct EngineLifecycleReentrancyTests {
         #expect(await engine.phoneOnboardingInfo() != nil)
         try? await engine.stopPhoneOnboarding()
         await engine.stopForTest()
+    }
+
+    private enum Outcome: Equatable {
+        case won
+        /// Refused by the reentrancy guard — the expected fate of the losers.
+        case alreadyStarting
+        /// The machine lost its LAN IPv4 between the trait and the call.
+        case noLANAddress
+        case other(String)
+    }
+
+    /// Runs on the engine's actor, so every call is queued there before the first can
+    /// run: the others are always ahead of its resumption from the rebind. From a task
+    /// group a slow machine could deliver one after another had finished.
+    private func onboardConcurrently(_ count: Int, on engine: isolated ProxyEngine) async -> [Outcome] {
+        let calls = (0..<count).map { _ in
+            Task { () -> Outcome in
+                do {
+                    _ = try await engine.startPhoneOnboarding(provisioningPort: 0)
+                    return .won
+                } catch let ProxyControlError.phoneOnboardingUnavailable(reason) {
+                    if reason.contains("already starting") { return .alreadyStarting }
+                    if reason.contains("no LAN IPv4") { return .noLANAddress }
+                    return .other(reason)
+                } catch {
+                    return .other(String(describing: error))
+                }
+            }
+        }
+        var outcomes: [Outcome] = []
+        for call in calls { outcomes.append(await call.value) }
+        return outcomes
     }
 }
 
