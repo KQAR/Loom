@@ -140,6 +140,27 @@ import Testing
         #expect(store.state.selectedFlowDetail?.response?.body == Data("hi".utf8),
                 "the inspector keeps the body-carrying copy")
     }
+
+    /// A full window of headers is hundreds of megabytes no row shows — but the Type
+    /// chips read one of them, in every state that carries a response.
+    @Test(arguments: [nil, "reset"]) func aRowKeepsNoHeadersButContentType(error: String?) throws {
+        var flow = Fixtures.flow(
+            requestHeaders: [HeaderPair(name: "Cookie", value: "a=1")],
+            responseHeaders: [
+                HeaderPair(name: "Set-Cookie", value: "b=2"),
+                HeaderPair(name: "content-TYPE", value: "image/png"),
+            ],
+            error: error
+        )
+        flow.transport = FlowTransport(remoteAddress: "192.0.2.1")
+        let row = try #require(CaptureFeature.State(flows: [flow]).flows[id: flow.id])
+        #expect(row.request.headers.isEmpty)
+        #expect(row.response?.headers == [HeaderPair(name: "content-TYPE", value: "image/png")])
+        #expect(row.transport == nil)
+        #expect(row.statusCode == flow.statusCode)
+        #expect(row.completedAt == flow.completedAt)
+        #expect(row.error == flow.error)
+    }
 }
 
 /// Minimal thread-safe sink — the `Send` closure is called from a task group.

@@ -21,6 +21,9 @@ import SwiftUI
 struct InspectorPanel: View {
     let flow: Flow
     let original: Flow?
+    /// Whether `flow` is the full flow rather than the table row standing in for it. A
+    /// row has no headers or bodies, so what it lacks says nothing about the exchange.
+    let isLoaded: Bool
     let onClose: () -> Void
 
     var body: some View {
@@ -28,9 +31,9 @@ struct InspectorPanel: View {
             header
             Divider()
             HSplitView {
-                RequestPane(flow: flow, original: original)
+                RequestPane(flow: flow, original: original, isLoaded: isLoaded)
                     .frame(minWidth: 300)
-                ResponsePane(flow: flow)
+                ResponsePane(flow: flow, isLoaded: isLoaded)
                     .frame(minWidth: 300)
             }
         }

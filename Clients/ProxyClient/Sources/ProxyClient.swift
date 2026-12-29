@@ -147,9 +147,9 @@ extension ProxyClient: DependencyKey {
             // app's request table is the operator's single list and has to show what it
             // is *not* reading. A pass-through otherwise records no flow at all, so the
             // carve-outs someone made are invisible on the surface they were made from.
-            // The cost is stated rather than hidden: these are real flows, so a chatty
-            // relayed origin spends the same `FlowLimits.persistedRows` budget as
-            // content exchanges.
+            // The cost is stated rather than hidden: these are real flows, bounded on
+            // disk by their own `FlowLimits.persistedTunnelRows` so a chatty relayed
+            // origin cannot push content exchanges out.
             start: { try await engine.start(port: $0, observeTunnels: true, socksPort: $0 + 1) },
             stop: { await engine.stop() },
             setListenPort: {

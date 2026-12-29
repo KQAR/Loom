@@ -162,9 +162,12 @@ struct MCPToolExecutor {
         }
     }
 
+    /// What every tool returns. Compact, because the reader is a model paying per token
+    /// and indentation was over a quarter of a flow list; keys stay sorted so the same
+    /// state renders the same bytes.
     func prettyJSON(_ value: Any) -> String {
         guard JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]),
               let string = String(data: data, encoding: .utf8)
         else {
             return String(describing: value)

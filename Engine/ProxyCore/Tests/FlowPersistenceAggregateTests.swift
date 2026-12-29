@@ -202,6 +202,28 @@ import LoomSharedModels
         #expect(reopened.aggregate().appCounts == ["curl": 1])
     }
 
+    /// One column missing from the index sends its statement back to the table, which reads
+    /// every stored body off disk at launch and still returns the right answer.
+    @Test func noAggregateStatementReadsTheTable() throws {
+        let persistence = try #require(FlowPersistence(fileURL: fileURL))
+        mixedCapture().forEach(persistence.save)
+        _ = persistence.aggregate()
+
+        var db: OpaquePointer?
+        try #require(sqlite3_open(fileURL.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        for sql in FlowPersistence.AggregateSQL.all {
+            var stmt: OpaquePointer?
+            try #require(sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + sql, -1, &stmt, nil) == SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            var plan: [String] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let detail = sqlite3_column_text(stmt, 3) { plan.append(String(cString: detail)) }
+            }
+            #expect(plan.contains { $0.contains("COVERING INDEX flows_aggregates") }, "\(sql) → \(plan)")
+        }
+    }
+
     /// Write the pre-0.0.24 table by hand — the eight original columns, no
     /// `user_version` — so the migration and the backfill are exercised against the
     /// shape they actually have to read, not against a table this build wrote.

@@ -253,4 +253,80 @@ import LoomSharedModels
         let whole = persistence.scan(matching: query, limit: 10, excluding: [], rowBudget: 100)
         #expect(!whole.budgetExhausted, "the whole table was examined; empty is the real answer")
     }
+
+    /// The budget was a literal that stayed at 25 000 when the row cap went to 99 999, so
+    /// three quarters of the history could not be found by a search or restored at boot.
+    @Test func theRowBudgetCoversEveryRowTheTableCanHold() {
+        #expect(FlowStore.historyScanRowBudget > FlowLimits.persistedRows + 1_000, "cap, prune slack and a batch")
+    }
+
+    // MARK: Chunks and the pre-decode filters must not change the answer
+
+    /// Many rows per instant, so chunk boundaries land inside one.
+    @Test(arguments: [1, 3, 7, 500]) func aScanFindsTheSameRowsWhateverItsChunk(chunk: Int) throws {
+        let persistence = try #require(FlowPersistence(fileURL: fileURL))
+        let flows = (0 ..< 40).map { flow($0 / 9, host: $0.isMultiple(of: 3) ? "wanted.test" : "other.test") }
+        flows.forEach(persistence.save)
+        var query = FlowQuery()
+        query.urlContains = "WANTED.test/"
+        let expected = flows.filter(query.matches).sorted(by: FlowCursor.isOrderedBefore).map(\.id)
+        let all = persistence.scan(matching: query, limit: 100, excluding: [], rowBudget: 1_000, chunk: chunk)
+        #expect(all.flows.map(\.id) == expected)
+        #expect(!all.budgetExhausted)
+        let some = persistence.scan(matching: query, limit: 5, excluding: [], rowBudget: 1_000, chunk: chunk)
+        #expect(some.flows.map(\.id) == Array(expected.prefix(5)))
+    }
+
+    /// Every filter, over rows chosen to catch a byte search or a column that answers
+    /// differently from the predicate: JSON escapes, case, non-ASCII, missing values.
+    @Test func everyFilterAgreesWithTheInMemoryPredicate() throws {
+        let persistence = try #require(FlowPersistence(fileURL: fileURL))
+        var flows = [
+            flow(1, host: "API.Example.com", headers: [HeaderPair(name: "X-Path", value: #"/a/"b"\c"#)]),
+            flow(2, host: "cdn.example.com", status: 404, body: Data("needle".utf8)),
+            flow(3, host: "other.test", headers: [HeaderPair(name: "X-Env", value: "生产")]),
+            flow(4, host: "other.test", method: "CONNECT"),
+        ]
+        flows[0].sourceApp = SourceApp(name: "Safari", bundleID: "com.apple.Safari", pid: 1)
+        flows[1].sourceApp = SourceApp(name: "微信", bundleID: nil, pid: 2)
+        flows[2].sourceDevice = SourceDevice(ip: "192.168.1.9", kind: .lan)
+        flows[3].outcome = .failed(FlowError("boom"), at: Date(timeIntervalSince1970: 4), partialResponse: nil)
+        flows.forEach(persistence.save)
+
+        func query(_ change: (inout FlowQuery) -> Void) -> FlowQuery {
+            var query = FlowQuery()
+            change(&query)
+            return query
+        }
+        let queries = [
+            query { $0.host = "api.example.com" },
+            query { $0.host = "*.EXAMPLE.com" },
+            query { $0.urlContains = "https://CDN" },
+            query { $0.headerContains = #"/a/"B"\c"# },
+            query { $0.headerContains = "x-env : 生产" },
+            query { $0.headerContains = "x-env:" },
+            query { $0.sourceApp = "safari" },
+            query { $0.sourceApp = "COM.apple.safari" },
+            query { $0.sourceApp = "微信" },
+            query { $0.deviceIP = "192.168.1.9" },
+            query { $0.onlyErrors = true },
+            query { $0.bodyContains = "NEEDLE" },
+        ]
+        for query in queries {
+            let expected = Set(flows.filter(query.matches).map(\.id))
+            #expect(!expected.isEmpty, "the case has to be able to fail: \(query)")
+            let found = persistence.scan(matching: query, limit: 10, excluding: [], rowBudget: 100)
+            #expect(Set(found.flows.map(\.id)) == expected, "\(query)")
+        }
+    }
+
+    /// An unfiltered read asked for more than the ring holds, and got the ring.
+    @Test func anUnfilteredReadPastTheRingReachesHistory() async throws {
+        let persistence = try #require(FlowPersistence(fileURL: fileURL))
+        let store = FlowStore(capacity: 2, persistence: persistence)
+        for n in 1...6 { await store.upsert(flow(n)) }
+        await store.flush()
+        #expect(await store.recent(matching: .all, limit: 5).count == 5)
+        #expect(await store.search(matching: .all, limit: 5).flows.count == 5)
+    }
 }

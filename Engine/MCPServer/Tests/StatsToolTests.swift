@@ -87,6 +87,20 @@ import LoomSharedModels
         #expect(buckets.map { $0["key"] as? String } == ["api.example.com"])
     }
 
+    /// A sample cut at the cap reads exactly like the whole unless it says so.
+    @Test func moreMatchesThanTheCap_isReported_andExactlyTheCapIsNot() async throws {
+        let engine = StubEngine()
+        engine.flows = (0 ... MCPToolExecutor.statsScanCap).map { flow("https://api.example.com/\($0)") }
+        let over = try await json(makeExecutor(engine).call(name: "get_stats", arguments: [:]))
+        #expect(over["matchesTruncated"] as? Bool == true)
+        #expect(over["flowsConsidered"] as? Int == MCPToolExecutor.statsScanCap)
+
+        engine.flows.removeLast()
+        let exact = try await json(makeExecutor(engine).call(name: "get_stats", arguments: [:]))
+        #expect(exact["matchesTruncated"] == nil)
+        #expect(exact["flowsConsidered"] as? Int == MCPToolExecutor.statsScanCap)
+    }
+
     @Test func connectionDiagnosticsAreSeparateFromExchangeHealth() async throws {
         let engine = StubEngine()
         engine.flows = [flow("https://api.example.com/a"), failedTunnel()]
