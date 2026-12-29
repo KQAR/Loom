@@ -32,6 +32,9 @@ struct RawTab: View {
     private struct Key: Hashable {
         let pane: String
         let id: UUID
+        /// What a bodyless exchange gains when it loads: the table row standing in for
+        /// it until then has no headers, and nothing else here would tell them apart.
+        let headerCount: Int
         let requestBytes: Int?
         let responseBytes: Int?
         let completedAt: Date?
@@ -58,6 +61,7 @@ struct RawTab: View {
         Key(
             pane: pane,
             id: flow.id,
+            headerCount: flow.request.headers.count + (flow.response?.headers.count ?? 0),
             requestBytes: flow.request.body?.count,
             responseBytes: flow.response?.body?.count,
             completedAt: flow.completedAt

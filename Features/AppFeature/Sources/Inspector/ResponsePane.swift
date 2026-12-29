@@ -4,6 +4,8 @@ import SwiftUI
 
 struct ResponsePane: View {
     let flow: Flow
+    /// See `InspectorPanel.isLoaded`.
+    let isLoaded: Bool
 
     enum Tab: Hashable { case messages, raw, headers, cookies, body }
     @State private var tab: Tab = .raw
@@ -112,7 +114,10 @@ struct ResponsePane: View {
             rawFind = InspectorFind()
             if flow.isWebSocket { tab = .messages }
             else if tab == .messages { tab = .raw }
-            else if tab == .cookies, derived.cookies.isEmpty { tab = .raw }
+        }
+        // Not before the flow has loaded: a row has no `Set-Cookie` to show.
+        .onChange(of: isLoaded ? flow.id : nil) { _, loaded in
+            if loaded != nil, tab == .cookies, derived.cookies.isEmpty { tab = .raw }
         }
     }
 
