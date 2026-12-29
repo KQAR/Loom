@@ -1177,6 +1177,17 @@ scans once per `(text, needle)` off the main actor beside the build it already d
 ⇧Enter now steps to the previous hit on every pane — `onSubmit` cannot see modifiers, so it
 used to step forward.
 
+### Loom's own ports are for this Mac only (done, 0.0.42)
+
+**A device on the LAN could reach the MCP endpoint through the proxy.** The endpoint trusts
+its callers because it binds loopback, but the proxy re-originates what it carries: with LAN
+device connection on, a phone asking it for `127.0.0.1:9092` arrived from loopback, with
+every write tool. `ControlPortGuard` now refuses a non-local client whose connection landed
+on one of Loom's own ports, judged on the address reached rather than the host named. Other
+local ports stay reachable, because a phone on a dev server here is ordinary use. Checked
+from an Android phone over Wi-Fi: eleven routes reached the port before, none after. One
+hop deep: a different LAN-open proxy on this Mac still launders a device into "this Mac".
+
 ## Structured Channel — decided
 
 MCP over loopback HTTP is the transport, effective M1:
