@@ -298,6 +298,14 @@ import LoomSharedModels
         #expect(engine.flows.isEmpty)
     }
 
+    /// The ring's count stops at its cap; clearing discards the store behind it too.
+    @Test func clearFlows_countsWhatIsOnDisk() async throws {
+        let engine = StubEngine()
+        engine.proxyStatus = ProxyStatus(isRunning: true, port: 9090, capturedCount: 2_000, retainedCount: 45_000)
+        let text = try await makeExecutor(engine).call(name: "clear_flows", arguments: [:])
+        #expect(text == #"{"cleared":45000}"#, "compact, too")
+    }
+
     /// Both are destructive-ish writes, so both must land in the audit trail — the
     /// human's only record of what the agent did.
     @Test func captureControlTools_areAudited() async throws {

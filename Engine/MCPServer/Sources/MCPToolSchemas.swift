@@ -63,8 +63,8 @@ struct MCPTool: Sendable {
 /// anything, so it is worth being able to read end to end. The *pairing* is no
 /// longer a matter of trust: each entry below carries its own handler.
 extension MCPToolExecutor {
-    /// The flow-filter arguments, shared verbatim by `get_recent_flows`,
-    /// `wait_for_flow`, `get_stats` and `export_har` — one filter vocabulary, parsed by one
+    /// The flow-filter arguments, shared by `get_recent_flows`, `wait_for_flow`,
+    /// `get_stats` and `export_har` — one filter vocabulary, parsed by one
     /// `flowQuery(from:)`, so they can't drift into subtly different notions of
     /// "matching". A tool adds its own arguments with `.adding`, which refuses to
     /// shadow one of these.
@@ -136,6 +136,20 @@ extension MCPToolExecutor {
     /// The shared filter as an object node, for the tools that take it plus a few
     /// arguments of their own.
     static let flowFilterSchema: JSONSchema = .object(flowFilterProperties)
+
+    /// The same filter for every tool but `get_recent_flows`, with the long descriptions
+    /// cut to one line: they were sent four times over in each `tools/list`. Each line
+    /// still has to be enough to write the argument from, because a client that loads
+    /// tools on demand may never have seen the full text.
+    static let flowFilterBriefSchema: JSONSchema = .object(
+        flowFilterProperties.merging([
+            "header_contains": "Substring of a header name or value, or `name: value` to match both on one header (`name:` for any value). Case-insensitive.",
+            "header_in": "Which side `header_contains` searches; default `any`.",
+            "body_contains": "Case-insensitive substring of a captured body.",
+            "body_in": "Which side `body_contains` searches; default `any`. `request` avoids list responses that contain every id.",
+            "source_app": "Only traffic from this app, by bundle id or display name (a flow's `sourceApp`).",
+        ].reduce(into: [:]) { $0[$1.key] = flowFilterProperties[$1.key]?.described($1.value) }) { _, brief in brief }
+    )
 
     /// JSON metadata advertised by `tools/list`, derived from the one table.
     var toolDefinitions: [[String: Any]] { Self.tools.map(\.definition) }
@@ -400,7 +414,7 @@ extension MCPToolExecutor {
             the trigger-then-call sequence can't race); pass `since_seconds` or `since` to widen \
             or pin it.
             """,
-            inputSchema: Self.flowFilterSchema.adding([
+            inputSchema: Self.flowFilterBriefSchema.adding([
                 "max_seconds": .number("""
                     How long to wait before giving up (default \(Self.defaultWaitSeconds), \
                     max \(Self.maxWaitSeconds)). A timeout is a normal result, not an error: \
@@ -449,7 +463,7 @@ extension MCPToolExecutor {
             totals are a floor: those flows' bodies were evicted from memory, so their size is no \
             longer known.
             """,
-            inputSchema: Self.flowFilterSchema.adding([
+            inputSchema: Self.flowFilterBriefSchema.adding([
                 "group_by": .string(
                     """
                     What to bucket by (default host). `endpoint` = method + path with the \
@@ -989,7 +1003,7 @@ extension MCPToolExecutor {
             Redaction is off by default because a debugging export usually needs the token; that \
             is often the bug. This is a write action (writes a file).
             """,
-            inputSchema: Self.flowFilterSchema.adding([
+            inputSchema: Self.flowFilterBriefSchema.adding([
                 "limit": .integer("Max flows to include after filtering (default 1000, newest first)."),
                 "filename": .string("Output file name (basename only; a .har suffix is added if missing). Written under ~/Library/Application Support/com.loom/exports/. Defaults to loom-export.har."),
                 "redact": .boolean(
