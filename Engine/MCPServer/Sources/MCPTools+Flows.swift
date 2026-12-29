@@ -29,10 +29,9 @@ extension MCPToolExecutor {
         ))
     }
 
-    /// Upper bound on the flows one `get_stats` call aggregates. Set above the engine's
-    /// in-memory ring capacity so it means "everything retained" rather than a page —
-    /// and since the filtered read now falls through to the durable store, that phrase
-    /// finally covers history too, not just the ring.
+    /// Upper bound on the flows one `get_stats` call aggregates, newest first. Every one
+    /// is decoded off disk, so the whole store would cost many seconds a call; what the
+    /// cap leaves out is reported (`matchesTruncated`) rather than implied away.
     static let statsScanCap = 5_000
 
     func handleGetStats(_ arguments: MCPArguments) async throws -> String {
@@ -41,7 +40,10 @@ extension MCPToolExecutor {
         let limit = try arguments.int("limit", or: 10)
         let slowest = try arguments.int("slowest", or: 3)
 
-        let result = await engine.searchFlows(matching: query, limit: Self.statsScanCap)
+        // One past the cap, which is how "exactly the cap" is told from "more than it".
+        var result = await engine.searchFlows(matching: query, limit: Self.statsScanCap + 1)
+        let truncated = result.flows.count > Self.statsScanCap
+        if truncated { result.flows.removeLast() }
         var stats = FlowStats.compute(flows: result.flows, grouping: grouping, limit: limit, slowest: slowest)
         // The only flow content a stats call returns is the slowest few's URLs —
         // redacted there rather than over the thousands of flows aggregated.
@@ -77,6 +79,7 @@ extension MCPToolExecutor {
         if redaction != nil { payload["redacted"] = true }
         // Only ever present when true — a `false` here would add a key that was never
         // there and imply the question is usually worth asking.
+        if truncated { payload["matchesTruncated"] = true }
         if result.budgetExhausted { payload["historyScanTruncated"] = true }
         if let earliest = stats.earliest { payload["from"] = Self.iso8601.string(from: earliest) }
         if let latest = stats.latest { payload["to"] = Self.iso8601.string(from: latest) }
@@ -169,7 +172,9 @@ extension MCPToolExecutor {
     /// and the engine broadcasts the clear so the human's window empties too rather
     /// than showing flows that no longer exist.
     func handleClearFlows(_ arguments: MCPArguments) async throws -> String {
-        let before = await engine.status().capturedCount
+        // Everything on disk goes too, so the ring's count (capped) understated it.
+        let status = await engine.status()
+        let before = max(status.retainedCount ?? 0, status.capturedCount)
         await engine.clearFlows()
         return prettyJSON(["cleared": before])
     }

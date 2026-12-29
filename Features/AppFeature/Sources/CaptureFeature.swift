@@ -50,9 +50,9 @@ public struct CaptureFeature: Sendable {
         /// rows in the viewport and applies a batch by diffing rather than reloading, so
         /// an update costs ~46 ms at 20 000 rows against ~42 ms at 2 000 — flat in the
         /// row count (`RequestTable`). What is *not* flat is the resident cost of the
-        /// rows themselves: body-free metadata measured at ~1.3 KB each, so ~26 MB at
-        /// the old 20 000 and ~130 MB at 99 999 — twice the 61 MB the engine's body
-        /// budget allows itself, and the price of a list that reaches the whole store.
+        /// rows themselves: ~1.3 KB each without headers (`Flow.strippingToRow`), so
+        /// ~126 MB at 99 999 — twice the 61 MB the engine's body budget allows itself,
+        /// and the price of a list that reaches the whole store.
         ///
         /// The **engine's** ring is deliberately not raised with it. Restoring 20 000
         /// rows into it costs 416 ms of decode on the path that binds the listener, for
@@ -285,9 +285,9 @@ public struct CaptureFeature: Sendable {
             // are seen" and "append in capture order" are not the same list.
             var insertedIDs: [Flow.ID] = []
             for flow in batch {
-                // Store metadata only — bodies for a full window would be a large RAM
-                // sink; the inspector hydrates the selected flow's body on demand.
-                let stripped = flow.strippingBodies()
+                // Store row fields only — headers and bodies for a full window would be
+                // a large RAM sink; the inspector loads the selected flow on demand.
+                let stripped = flow.strippingToRow()
                 if working[id: flow.id] == nil { insertedIDs.append(flow.id) }
                 working[id: flow.id] = stripped
                 // Only the per-row host map is maintained here; the counts come from the
@@ -1373,5 +1373,36 @@ extension CaptureFeature {
             let remainder = await buffer.drain()
             if !remainder.isEmpty { await send(.flowsReceived(remainder)) }
         }
+    }
+}
+
+extension Flow {
+    /// What the window keeps of a flow: the fields a row draws and the window filters by.
+    ///
+    /// Headers were most of what a full window weighed — 538 MB of live heap at 99 999
+    /// rows of ordinary traffic, 126 MB without them — and no row shows one. `Content-Type`
+    /// stays because the Type chips read it. Selecting a row already re-reads the whole
+    /// flow from the engine, as does every action on one.
+    func strippingToRow() -> Flow {
+        var row = strippingBodies()
+        row.request.headers = []
+        row.request.trailers = nil
+        row.transport = nil
+        row.outcome = switch row.outcome {
+        case .pending: .pending
+        case let .streaming(response): .streaming(response.strippingToRow())
+        case let .completed(response, at): .completed(response.strippingToRow(), at: at)
+        case let .failed(error, at, partial): .failed(error, at: at, partialResponse: partial?.strippingToRow())
+        }
+        return row
+    }
+}
+
+private extension CapturedResponse {
+    func strippingToRow() -> CapturedResponse {
+        var row = self
+        row.headers = headers.filter { $0.name.caseInsensitiveCompare("content-type") == .orderedSame }
+        row.trailers = nil
+        return row
     }
 }

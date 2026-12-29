@@ -47,7 +47,7 @@ import Testing
 
         let listed = try await executor.call(name: "get_recent_flows", arguments: [:])
         #expect(!listed.contains("s3cret"))
-        #expect(listed.contains("\"redacted\" : true"))
+        #expect(listed.contains("\"redacted\":true"))
     }
 
     @Test func offMeansVerbatim_andNoMarker() async throws {
@@ -114,7 +114,7 @@ import Testing
         ))
         let out = try await makeExecutor(engine).call(name: "list_pending", arguments: [:])
         #expect(!out.contains("s3cret"))
-        #expect(out.contains("\"redacted\" : true"))
+        #expect(out.contains("\"redacted\":true"))
     }
 
     @Test func noToolTurnsItOff() {

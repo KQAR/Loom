@@ -169,7 +169,7 @@ import Testing
     /// The one case that is not a write tool, and the reason the scope line for this
     /// suite is "arguments mirror a model" rather than "write tool".
     ///
-    /// `flowFilterProperties` is shared verbatim by `get_recent_flows`,
+    /// `flowFilterProperties` is shared by `get_recent_flows`,
     /// `wait_for_flow` and `get_stats`, and it mirrors `FlowQuery` — which is
     /// `Codable` and grows for free while the schema does not. A `FlowQuery` field
     /// no schema advertises is a filter the engine can apply and the agent cannot
@@ -177,8 +177,8 @@ import Testing
     /// a large list and scan it itself, which the tool descriptions explicitly tell
     /// it not to do.
     ///
-    /// Censused through `get_recent_flows` — the three tools embed the same value,
-    /// so one covers all of them, which is the point of it being one value.
+    /// Censused through `get_recent_flows` — the other tools' schema is built from the
+    /// same value with only descriptions replaced, so one covers all of them.
     @Test func flowFilter_advertisesEveryQueryField() throws {
         try SchemaCensus.check(
             tool: "get_recent_flows",

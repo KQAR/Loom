@@ -4,6 +4,8 @@ import SwiftUI
 struct RequestPane: View {
     let flow: Flow
     let original: Flow?
+    /// See `InspectorPanel.isLoaded`.
+    let isLoaded: Bool
 
     /// The pane's tabs. `flowSummary` is the odd one out and is named for it:
     /// every other case here is scoped to the *request*, while that one reports
@@ -122,7 +124,11 @@ struct RequestPane: View {
             headersFind = InspectorFind()
             cookiesFind = InspectorFind()
             rawFind = InspectorFind()
-            // Reset if the selected tab no longer applies to the new flow.
+        }
+        .onChange(of: isLoaded ? flow.id : nil) { _, loaded in
+            guard loaded != nil else { return }
+            // Reset if the selected tab no longer applies to the new flow. Not before it
+            // has loaded: a row has no cookies to show, whatever the request carried.
             if tab == .diff, original == nil { tab = .flowSummary }
             if tab == .cookies, derived.cookies.isEmpty { tab = .flowSummary }
             if tab == .query, derived.query.isEmpty { tab = .flowSummary }

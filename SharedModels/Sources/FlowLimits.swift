@@ -23,6 +23,15 @@ public enum FlowLimits {
     /// the plateau is ~3.2 GB at this cap against 659 MB at the old 20 000.
     public static let persistedRows = 99_999
 
+    /// Of those rows, how many may be relayed tunnels (`Flow.RecordKind.tunnel`).
+    ///
+    /// A pass-through writes a row per *connection*, whoever opened it, so background
+    /// apps fill the shared cap on a machine nobody is using: measured on a store at
+    /// its cap, 56 % of the rows were tunnels, and each had pushed out an exchange. The
+    /// newest are kept because they answer "why was this not read"; the per-host totals
+    /// live in `TunneledHostLog` and do not depend on these rows.
+    public static let persistedTunnelRows = 10_000
+
     /// Body bytes kept in `flows.sqlite` — request, response and WebSocket frames
     /// together. `persistedRows` alone bounded the *count*, and a row may carry 5 MB a
     /// side, so the file had no ceiling a user could reason about: 100 000 rows of

@@ -485,10 +485,17 @@ actor FlowStore {
     /// agent could hold an id that worked and search for the same exchange to `[]`, and
     /// `[]` reads exactly like "that traffic never happened".
     func recent(matching query: FlowQuery, limit: Int) async -> [Flow] {
-        guard !query.isEmpty else { return recent(limit: limit) }
+        if query.isEmpty, ringAnswers(limit) { return recent(limit: limit) }
         return await Self.scan(
             snapshot: flows, query: query, limit: max(0, limit), persistence: persistence
         ).flows
+    }
+
+    /// Whether an unfiltered read of `limit` flows can be served from memory. It used to
+    /// be assumed, so an unfiltered `get_stats` described the ring and called it
+    /// everything retained.
+    private func ringAnswers(_ limit: Int) -> Bool {
+        persistence == nil || limit <= flows.count
     }
 
     /// `recent(matching:)` plus what the answer is worth: whether history was reached
@@ -497,7 +504,7 @@ actor FlowStore {
     /// A separate entry point rather than a wider return type on the plain read: most
     /// callers want the flows, and the one that reports to an agent wants the bound.
     func search(matching query: FlowQuery, limit: Int) async -> FlowSearchResult {
-        guard !query.isEmpty else {
+        if query.isEmpty, ringAnswers(limit) {
             return FlowSearchResult(
                 flows: recent(limit: limit),
                 budgetExhausted: false,
@@ -674,15 +681,15 @@ actor FlowStore {
         return (page, next)
     }
 
-    /// How many history rows one search may examine.
+    /// How many history rows one search may examine: a backstop past anything the table
+    /// can hold, so a search reads all of it.
     ///
-    /// Above the table's own cap, so in practice a search reads all of it and the
-    /// budget only ever fires if the cap is raised. It exists because the scan runs on
-    /// `FlowPersistence`'s serial queue — the same queue batched writes flush on — and
-    /// an unbounded walk there would put a long read in front of capture flushes. When
-    /// it does fire, the caller is told (`FlowSearchResult.budgetExhausted`), because a
-    /// truncated search that looks exhaustive is the bug this whole path exists to fix.
-    static let historyScanRowBudget = 25_000
+    /// Derived from the row cap because it was not once: a literal 25 000, "above the
+    /// table's own cap", stayed behind when the cap went to 99 999, and three quarters of
+    /// the history stopped being searchable or restorable. It no longer protects the
+    /// write queue — `FlowPersistence.scan` gives that up between chunks. If it ever
+    /// does fire, the caller is told (`FlowSearchResult.budgetExhausted`).
+    static let historyScanRowBudget = 2 * FlowLimits.persistedRows
 
     func clear() {
         flows.removeAll()

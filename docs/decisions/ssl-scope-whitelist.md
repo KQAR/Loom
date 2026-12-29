@@ -35,8 +35,10 @@ they had already fixed and nothing for the one that was breaking.
 Three costs of the per-connection choice, all accepted rather than hidden: a chatty origin
 contributes a row per connection (a measured hour of one phone: 186 to `gateway.icloud.com`);
 these are **real flows** — they persist, they count in `capturedCount`, they reach
-`get_recent_flows`; and they spend the same `FlowLimits.persistedRows` budget as content
-exchanges, so a session dominated by pass-throughs retains less real history. The tool
+`get_recent_flows`; and they took from the same `FlowLimits.persistedRows` budget as content
+exchanges, so a session dominated by pass-throughs retained less real history. That last cost
+stopped being acceptable once measured — 56 % of a store at its cap was tunnels — so they now
+have a cap of their own inside it, `FlowLimits.persistedTunnelRows`. The tool
 description says a `CONNECT` entry is a connection and not an exchange, because an agent asking
 "what did the app call" now sees them.
 
