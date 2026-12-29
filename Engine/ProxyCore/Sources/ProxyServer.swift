@@ -64,11 +64,16 @@ actor ProxyServer {
 
         let channel = try await bootstrap.bind(host: host, port: port).get()
         self.channel = channel
-        return channel.localAddress?.port ?? port
+        let bound = channel.localAddress?.port ?? port
+        ControlPortGuard.listeners.reserve(bound, holder: "Loom's proxy port")
+        return bound
     }
 
     func stop() async {
-        try? await channel?.close().get()
-        channel = nil
+        guard let channel else { return }
+        let bound = channel.localAddress?.port
+        try? await channel.close().get()
+        if let bound { ControlPortGuard.listeners.release(bound) }
+        self.channel = nil
     }
 }
