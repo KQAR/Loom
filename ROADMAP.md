@@ -1188,6 +1188,16 @@ local ports stay reachable, because a phone on a dev server here is ordinary use
 from an Android phone over Wi-Fi: eleven routes reached the port before, none after. One
 hop deep: a different LAN-open proxy on this Mac still launders a device into "this Mac".
 
+### The retained history is all there, and costs less (done, 0.0.43)
+
+**Search stopped a quarter of the way in.** The store keeps 99,999 rows, but a content
+search and the window's restore read 25,000, so an older match read as "no match". Both now
+cover the whole store and yield the queue every 500 rows (#420). Tunnel rows shared that
+ceiling and pushed real requests out; they have their own, 10,000 (#417). Clearing gives the
+disk back, and a failed write is reported rather than counted as saved (#416). Three costs
+came down beside it: the sidebar counts from a covering index (#418), the window's rows keep
+no headers (#419), and agents read compact JSON (#421). The measurements are in the PRs.
+
 ## Structured Channel — decided
 
 MCP over loopback HTTP is the transport, effective M1:
