@@ -450,16 +450,17 @@ extension MCPToolExecutor {
             summaries isn't a percentile.
 
             Takes the same filters as `get_recent_flows` (`since_seconds` + `host` scopes it), \
-            aggregates every retained flow that matches — memory and the durable store both — and \
-            reports `flowsConsidered` as the **HTTP exchange** sample behind the rates and \
+            aggregates the newest 5000 records that match — memory and the durable store both — \
+            and reports `flowsConsidered` as the **HTTP exchange** sample behind the rates and \
             percentiles. CONNECT/tunnel records are a different grain and never enter those \
             numbers; when present they are returned separately as `connectionDiagnostics` \
             (`connections`, `failed`, `relayed`, `reasons`) and `recordsConsidered` counts both \
             kinds. Query them individually with `get_recent_flows(method: "CONNECT")`. \
-            `flowsRetained` is the store-wide denominator. `historyScanTruncated: true` (present only when it \
-            happened) means the history walk stopped at its row budget, so the numbers are over a \
-            partial sample: narrow with `host` / `since_seconds` and ask again rather than \
-            reporting them as the whole picture. `sizeUnknownFlows` on a bucket means its byte \
+            `flowsRetained` is the store-wide denominator. `matchesTruncated: true` (present only when it \
+            happened) means more than 5000 records matched and `from` is where the sample starts, \
+            not where the traffic did: narrow with `host` / `since_seconds` and ask again rather \
+            than reporting the numbers as the whole picture. `historyScanTruncated: true` says the \
+            history walk itself was cut short. `sizeUnknownFlows` on a bucket means its byte \
             totals are a floor: those flows' bodies were evicted from memory, so their size is no \
             longer known.
             """,

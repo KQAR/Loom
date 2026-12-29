@@ -398,110 +398,192 @@ final class FlowPersistence: @unchecked Sendable {
     ///
     /// ## Cost, and the ordering that bounds it
     ///
-    /// Only `host`/`method`/`status`/`since` map to columns, so those are pushed into
-    /// SQL (the `startedAt` index carries the ordering and the `since` bound); the rest
-    /// of the predicate runs in Swift against the decoded row. `rowBudget` caps how
-    /// many rows are *examined*, so a needle that matches nothing can't turn into an
-    /// unbounded walk on the write queue — and the caller is told it was hit, rather
-    /// than reading a short result as an exhaustive one.
+    /// Three filters, cheapest first, because decoding a row is what a scan pays for:
+    /// SQL for what maps to a column, a byte search of the stored JSON for what does not
+    /// (`RowFilter`), and only then the decode and the real predicate. The first two may
+    /// let a non-match through; neither may drop a match, so the predicate always has
+    /// the last word.
+    ///
+    /// The walk takes the queue **one `chunk` at a time**. Batched capture writes flush
+    /// on the same queue, and a needle that matches nothing reads the whole table — held
+    /// in one piece, every write waited for all of it. Resuming from the last row
+    /// examined is safe for the reason `FlowCursor` is: rows arriving meanwhile sort
+    /// ahead of it.
+    ///
+    /// `rowBudget` caps how many rows are examined, and the caller is told when it was
+    /// hit rather than reading a short result as an exhaustive one.
     ///
     /// A body predicate reads the blob columns, and only for a row that already passed
     /// every cheap predicate — the same ordering `FlowStore.scan` uses, for the same
     /// reason: one blob read per non-match is the cost being avoided.
-    ///
-    /// A host **glob** is not pushed down (SQL `LIKE` and Loom's glob are not the same
-    /// language, and getting that subtly wrong would drop matching rows); it is matched
-    /// in Swift like the rest.
     func scan(
         matching query: FlowQuery,
         after cursor: FlowCursor? = nil,
         limit: Int,
         excluding seen: Set<UUID>,
-        rowBudget: Int
+        rowBudget: Int,
+        chunk: Int = 500
     ) -> (flows: [Flow], budgetExhausted: Bool) {
         guard limit > 0, rowBudget > 0 else { return ([], false) }
-        return queue.sync {
-            writePending() // a batched save must be visible to the very next read
-            var sql = "SELECT json, reqBody, respBody FROM flows"
-            var conditions: [String] = []
-            // Keyset seek, in the same order the `ORDER BY` below sorts: strictly older,
-            // or the same instant with a lower id. `id` is the uuidString, which is the
-            // order `FlowCursor` compares in, so a page boundary means the same thing
-            // here as it does in the ring.
-            if cursor != nil { conditions.append("(startedAt < ? OR (startedAt = ? AND id < ?))") }
-            if let host = query.host, !host.contains("*") { conditions.append("host = ?") }
-            if let methods = query.methods, !methods.isEmpty {
-                let slots = Array(repeating: "?", count: methods.count).joined(separator: ", ")
-                conditions.append("UPPER(method) IN (\(slots))")
+        // Prepared before the walk, like the ring's scan: this loop reads rows off
+        // disk, and re-preparing the query per row would add to the one cost it bounds.
+        let filter = RowFilter(query)
+        var position = cursor.map { ScanPosition(startedAt: $0.startedAt.timeIntervalSince1970, id: $0.id.uuidString) }
+        var matches: [Flow] = []
+        var examined = 0
+        while matches.count < limit {
+            let rows = min(chunk, rowBudget - examined)
+            guard rows > 0, !Task.isCancelled else { return (matches, true) }
+            let part = queue.sync {
+                scanChunk(filter, after: position, rows: rows, limit: limit - matches.count, excluding: seen)
             }
-            if let recordKind = query.recordKind {
-                conditions.append(
-                    recordKind == .tunnel
-                        ? "COALESCE(recordKind, CASE WHEN method = 'CONNECT' COLLATE NOCASE THEN 'tunnel' ELSE 'exchange' END) = 'tunnel'"
-                        : "COALESCE(recordKind, CASE WHEN method = 'CONNECT' COLLATE NOCASE THEN 'tunnel' ELSE 'exchange' END) = 'exchange'"
-                )
-            }
-            if query.statusMin != nil { conditions.append("status >= ?") }
-            if query.statusMax != nil { conditions.append("status <= ?") }
-            if query.since != nil { conditions.append("startedAt >= ?") }
-            if !conditions.isEmpty { sql += " WHERE " + conditions.joined(separator: " AND ") }
-            // `id` breaks the tie, or a page boundary landing between two rows captured
-            // in the same millisecond would drop one and repeat the other.
-            sql += " ORDER BY startedAt DESC, id DESC LIMIT ?;"
+            matches += part.flows
+            examined += part.examined
+            position = part.last
+            if part.examined < rows { break } // the table ran out, or `limit` was met
+        }
+        return (matches, false)
+    }
 
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-                Log.store.error("Scanning flow history failed: \(String(cString: sqlite3_errmsg(self.db)), privacy: .public)")
-                return ([], false)
-            }
-            defer { sqlite3_finalize(stmt) }
+    private struct ScanPosition {
+        var startedAt: Double
+        var id: String
+    }
 
-            var index: Int32 = 1
-            func bind(_ body: (Int32) -> Void) { body(index); index += 1 }
-            if let cursor {
-                bind { sqlite3_bind_double(stmt, $0, cursor.startedAt.timeIntervalSince1970) }
-                bind { sqlite3_bind_double(stmt, $0, cursor.startedAt.timeIntervalSince1970) }
-                bind { sqlite3_bind_text(stmt, $0, cursor.id.uuidString, -1, transient) }
-            }
-            if let host = query.host, !host.contains("*") {
-                bind { sqlite3_bind_text(stmt, $0, host, -1, transient) }
-            }
-            for method in query.methods ?? [] {
-                bind { sqlite3_bind_text(stmt, $0, method.uppercased(), -1, transient) }
-            }
-            if let statusMin = query.statusMin { bind { sqlite3_bind_int(stmt, $0, Int32(statusMin)) } }
-            if let statusMax = query.statusMax { bind { sqlite3_bind_int(stmt, $0, Int32(statusMax)) } }
-            // Unix epoch, matching what `save` binds — a reference-date reading here
-            // would be 31 years off and silently filter everything out.
-            if let since = query.since {
-                bind { sqlite3_bind_double(stmt, $0, since.timeIntervalSince1970) }
-            }
-            bind { sqlite3_bind_int(stmt, $0, Int32(rowBudget)) }
+    private func scanChunk(
+        _ filter: RowFilter, after position: ScanPosition?, rows: Int, limit: Int, excluding seen: Set<UUID>
+    ) -> (flows: [Flow], examined: Int, last: ScanPosition?) {
+        writePending() // a batched save must be visible to the very next read
+        let query = filter.query
+        // No body columns: the sort on `id` copies every selected column of every row,
+        // so naming them here read each body off disk to throw it away.
+        var sql = "SELECT id, startedAt, host, json FROM flows"
+        var conditions: [String] = []
+        // Keyset seek, in the same order the `ORDER BY` below sorts: strictly older,
+        // or the same instant with a lower id. `id` is the uuidString, which is the
+        // order `FlowCursor` compares in, so a page boundary means the same thing
+        // here as it does in the ring. The first term is redundant and is the one the
+        // index can seek on.
+        if position != nil { conditions.append("startedAt <= ? AND (startedAt < ? OR id < ?)") }
+        let literalHost = query.host.flatMap { $0.contains("*") ? nil : $0 }
+        if literalHost != nil { conditions.append("host = ? COLLATE NOCASE") }
+        if let methods = query.methods, !methods.isEmpty {
+            let slots = Array(repeating: "?", count: methods.count).joined(separator: ", ")
+            conditions.append("UPPER(method) IN (\(slots))")
+        }
+        if let recordKind = query.recordKind {
+            conditions.append(
+                recordKind == .tunnel
+                    ? "COALESCE(recordKind, CASE WHEN method = 'CONNECT' COLLATE NOCASE THEN 'tunnel' ELSE 'exchange' END) = 'tunnel'"
+                    : "COALESCE(recordKind, CASE WHEN method = 'CONNECT' COLLATE NOCASE THEN 'tunnel' ELSE 'exchange' END) = 'exchange'"
+            )
+        }
+        // NULL is a row from before the column, which only the decode can answer for.
+        if query.onlyErrors { conditions.append("(isError = 1 OR isError IS NULL)") }
+        if query.statusMin != nil { conditions.append("status >= ?") }
+        if query.statusMax != nil { conditions.append("status <= ?") }
+        if query.since != nil { conditions.append("startedAt >= ?") }
+        if !conditions.isEmpty { sql += " WHERE " + conditions.joined(separator: " AND ") }
+        // `id` breaks the tie, or a page boundary landing between two rows captured
+        // in the same millisecond would drop one and repeat the other.
+        sql += " ORDER BY startedAt DESC, id DESC LIMIT ?;"
 
-            // Prepared before the walk, like the ring's scan: this loop decodes rows off
-            // disk, and re-preparing the query per row would add to the one cost the row
-            // budget exists to bound.
-            let predicate = query.metadataPredicate()
-            let bodies = query.bodyPredicate()
-            var matches: [Flow] = []
-            var examined = 0
-            while matches.count < limit, sqlite3_step(stmt) == SQLITE_ROW {
-                examined += 1
-                guard let blob = sqlite3_column_blob(stmt, 0) else { continue }
-                let json = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 0)))
-                guard let flow = try? decoder.decode(Flow.self, from: json), !seen.contains(flow.id)
-                else { continue }
-                guard predicate.matches(flow) else { continue }
-                if query.needsBodies {
-                    let hydrated = flow.attachingBodies(
-                        request: Self.blob(stmt, 1), response: Self.blob(stmt, 2)
-                    )
-                    guard bodies.matches(hydrated) else { continue }
-                }
-                // The body-free row, like every other list read (invariant I2).
-                matches.append(flow)
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            Log.store.error("Scanning flow history failed: \(String(cString: sqlite3_errmsg(self.db)), privacy: .public)")
+            return ([], 0, position)
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        var index: Int32 = 1
+        func bind(_ body: (Int32) -> Void) { body(index); index += 1 }
+        if let position {
+            bind { sqlite3_bind_double(stmt, $0, position.startedAt) }
+            bind { sqlite3_bind_double(stmt, $0, position.startedAt) }
+            bind { sqlite3_bind_text(stmt, $0, position.id, -1, transient) }
+        }
+        if let literalHost { bind { sqlite3_bind_text(stmt, $0, literalHost, -1, transient) } }
+        for method in query.methods ?? [] {
+            bind { sqlite3_bind_text(stmt, $0, method.uppercased(), -1, transient) }
+        }
+        if let statusMin = query.statusMin { bind { sqlite3_bind_int(stmt, $0, Int32(statusMin)) } }
+        if let statusMax = query.statusMax { bind { sqlite3_bind_int(stmt, $0, Int32(statusMax)) } }
+        // Unix epoch, matching what `save` binds — a reference-date reading here
+        // would be 31 years off and silently filter everything out.
+        if let since = query.since {
+            bind { sqlite3_bind_double(stmt, $0, since.timeIntervalSince1970) }
+        }
+        bind { sqlite3_bind_int(stmt, $0, Int32(rows)) }
+
+        var matches: [Flow] = []
+        var examined = 0
+        var last = position
+        while matches.count < limit, sqlite3_step(stmt) == SQLITE_ROW {
+            examined += 1
+            guard let rowID = Self.text(stmt, 0) else { continue }
+            last = ScanPosition(startedAt: sqlite3_column_double(stmt, 1), id: rowID)
+            guard let blob = sqlite3_column_blob(stmt, 3),
+                  let id = UUID(uuidString: rowID), !seen.contains(id),
+                  filter.hostMayMatch(Self.text(stmt, 2))
+            else { continue }
+            // Borrowed, not copied: valid until the next step, and most rows go no
+            // further than the byte search.
+            let json = Data(
+                bytesNoCopy: UnsafeMutableRawPointer(mutating: blob),
+                count: Int(sqlite3_column_bytes(stmt, 3)), deallocator: .none
+            )
+            guard filter.jsonMayMatch(json),
+                  let flow = try? decoder.decode(Flow.self, from: json), filter.metadata.matches(flow)
+            else { continue }
+            if query.needsBodies {
+                let stored = storedBodies(rowID, includingWebSocket: false)
+                guard filter.bodies.matches(
+                    flow.attachingBodies(request: stored?.request, response: stored?.response)
+                ) else { continue }
             }
-            return (matches, examined >= rowBudget && matches.count < limit)
+            // The body-free row, like every other list read (invariant I2).
+            matches.append(flow)
+        }
+        return (matches, examined, last)
+    }
+
+    /// What one scan holds each row against, prepared once.
+    private struct RowFilter {
+        let query: FlowQuery
+        let metadata: FlowQuery.MetadataPredicate
+        let bodies: FlowQuery.BodyPredicate
+        private let hostGlob: Glob.Pattern?
+        /// Bytes a matching row's JSON is certain to hold, case-folded.
+        private let fragments: [[UInt8]]
+
+        init(_ query: FlowQuery) {
+            self.query = query
+            metadata = query.metadataPredicate()
+            bodies = query.bodyPredicate()
+            hostGlob = query.host.flatMap { $0.contains("*") ? Glob.Pattern($0) : nil }
+            // A header needle's halves are searched for apart, as `HeaderNeedle` does.
+            let header = (query.headerContains ?? "").split(separator: ":", maxSplits: 1).map {
+                $0.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            }
+            let needles = [query.urlContains, query.sourceApp, query.deviceIP].compactMap(\.self) + header
+            fragments = needles.compactMap { needle in
+                // Non-ASCII needles are compared by rules bytes cannot stand in for
+                // (case, normalization), so those rows are decoded. Encoded as the row
+                // was, because JSON escapes `/` and `"`.
+                guard !needle.isEmpty, needle.utf8.allSatisfy({ $0 < 0x80 }),
+                      let encoded = try? JSONEncoder().encode(needle)
+                else { return nil }
+                return ByteSearch.folded(Array(encoded.dropFirst().dropLast()))
+            }
+        }
+
+        func hostMayMatch(_ host: String?) -> Bool {
+            guard let hostGlob, let host else { return true }
+            return hostGlob.matches(host)
+        }
+
+        func jsonMayMatch(_ json: Data) -> Bool {
+            fragments.allSatisfy { ByteSearch.contains(folded: $0, in: json) }
         }
     }
 
@@ -541,16 +623,21 @@ final class FlowPersistence: @unchecked Sendable {
         -> (request: Data?, response: Data?, webSocket: [Data]?)? {
         queue.sync {
             writePending()
-            guard let stmt = preparedBodies(includingWebSocket: includingWebSocket) else { return nil }
-            defer {
-                sqlite3_reset(stmt)
-                sqlite3_clear_bindings(stmt)
-            }
-            sqlite3_bind_text(stmt, 1, id.uuidString, -1, transient)
-            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-            let frames = includingWebSocket ? Self.blob(stmt, 2).flatMap(WebSocketPayloads.decode) : nil
-            return (Self.blob(stmt, 0), Self.blob(stmt, 1), frames)
+            return storedBodies(id.uuidString, includingWebSocket: includingWebSocket)
         }
+    }
+
+    private func storedBodies(_ id: String, includingWebSocket: Bool)
+        -> (request: Data?, response: Data?, webSocket: [Data]?)? {
+        guard let stmt = preparedBodies(includingWebSocket: includingWebSocket) else { return nil }
+        defer {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+        }
+        sqlite3_bind_text(stmt, 1, id, -1, transient)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let frames = includingWebSocket ? Self.blob(stmt, 2).flatMap(WebSocketPayloads.decode) : nil
+        return (Self.blob(stmt, 0), Self.blob(stmt, 1), frames)
     }
 
     private func preparedBodies(includingWebSocket: Bool) -> OpaquePointer? {
