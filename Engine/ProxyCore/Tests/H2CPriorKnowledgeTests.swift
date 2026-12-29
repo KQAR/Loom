@@ -152,7 +152,8 @@ struct H2CPriorKnowledgeTests {
                 "the verdict rides the trailers; it is the whole answer of a gRPC call")
 
         let flow = try #require(await awaitFlow(from: engine) {
-            $0.request.url.contains("/pkg.Svc/Failing") && $0.response != nil
+            // `response` is set at the head; the trailers land with the completed record.
+            $0.request.url.contains("/pkg.Svc/Failing") && $0.completedAt != nil
         })
         #expect(flow.request.httpVersion == "HTTP/2")
         #expect(flow.response?.httpVersion == "HTTP/2",
