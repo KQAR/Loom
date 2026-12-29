@@ -228,7 +228,7 @@ final class NIOStreamingForwarder: UpstreamForwarding, @unchecked Sendable {
             let task = Task {
                 do {
                     let trailers = try await self.runExchange(
-                        key: key, clientTLS: clientTLS, method: method, url: url,
+                        key: key, clientTLS: clientTLS, origin: origin, method: method, url: url,
                         headers: headers, body: body, continuation: continuation, active: active,
                         demand: demand, downgradedForHeaderSize: downgradedForHeaderSize, target: target
                     )
@@ -284,6 +284,7 @@ final class NIOStreamingForwarder: UpstreamForwarding, @unchecked Sendable {
     private func runExchange(
         key: UpstreamPoolKey,
         clientTLS: (context: NIOSSLContext, serverName: String?, offersHTTP2: Bool)?,
+        origin: RequestOrigin?,
         method: String, url: URL, headers: [HeaderPair], body: RequestBody,
         continuation: AsyncThrowingStream<UpstreamResponseEvent, Error>.Continuation,
         active: ActiveUpstreamBox,
@@ -296,6 +297,9 @@ final class NIOStreamingForwarder: UpstreamForwarding, @unchecked Sendable {
 
         if replayable, let leased = pool.lease(key),
            await livenessConfirmed(leased.connection, idle: leased.idle, key: key) {
+            // A pooled connection too: the pool is keyed by destination, so this one may
+            // have been opened for this Mac.
+            try refuseControlPort(leased.connection, origin: origin)
             do {
                 return try await attempt(
                     on: leased.connection, reused: true, idle: leased.idle,
@@ -324,6 +328,7 @@ final class NIOStreamingForwarder: UpstreamForwarding, @unchecked Sendable {
         let fresh = key.preferHTTP2
             ? try await connectSharing(key: key, clientTLS: clientTLS)
             : try await connect(key: key, clientTLS: clientTLS)
+        try refuseControlPort(fresh, origin: origin)
         do {
             return try await attempt(
                 on: fresh, reused: false, idle: .zero,
@@ -334,6 +339,18 @@ final class NIOStreamingForwarder: UpstreamForwarding, @unchecked Sendable {
         } catch let failure as UpstreamAttemptFailure {
             throw failure.underlying
         }
+    }
+
+    /// Throws, dropping the connection, when it reached one of Loom's own ports for
+    /// another device. No `origin` means Loom's own caller rather than a client.
+    private func refuseControlPort(_ connection: UpstreamConnection, origin: RequestOrigin?) throws {
+        guard let origin, let refusal = ControlPortGuard.refusal(
+            client: origin.device?.ip, upstream: connection.channel
+        ) else { return }
+        pool.forget(connection)
+        connection.close()
+        Log.forward.error("\(refusal.localizedDescription, privacy: .public)")
+        throw refusal
     }
 
     /// Whether a just-leased connection is worth committing a request to.

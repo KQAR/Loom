@@ -32,6 +32,8 @@ final class TunnelSniffHandler: ChannelInboundHandler, RemovableChannelHandler, 
     enum EntryPoint: String {
         case connect = "CONNECT"
         case socks = "SOCKS"
+
+        var listener: ConnectionRefusal.Listener { self == .socks ? .socks : .http }
     }
 
     /// How long to wait for the client to speak before **asking the other side** —
@@ -224,7 +226,9 @@ final class TunnelSniffHandler: ChannelInboundHandler, RemovableChannelHandler, 
                     try upstream.pipeline.syncOperations.addHandler(probe)
                 }
             }
-        bootstrap.connect(host: host, port: port).assumeIsolated().whenComplete { [weak self] result in
+        bootstrap.connect(
+            host: host, port: port, for: context.channel, refusingOn: entryPoint.listener
+        ).assumeIsolated().whenComplete { [weak self] result in
             switch result {
             case let .success(upstream):
                 guard let self, !self.routed else {
@@ -466,7 +470,7 @@ final class TunnelSniffHandler: ChannelInboundHandler, RemovableChannelHandler, 
         // Same event loop as the client: GlueHandler relays through its partner's
         // context, which NIO requires happen on that loop.
         return ClientBootstrap(group: channel.eventLoop)
-            .connect(host: host, port: port)
+            .connect(host: host, port: port, for: channel, refusingOn: entryPoint.listener)
             .flatMap { upstream in
                 let recorded = observeTunnels
                     ? (id: TunnelFlow.record(
